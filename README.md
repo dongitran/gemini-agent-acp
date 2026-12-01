@@ -79,8 +79,8 @@ gemini-agent-acp --version
 | `MCP_TOOL_TIMEOUT_MS` | `60000` | Per-tool execution timeout (`ms`); `0` / non-positive falls back with warning. |
 | `ACP_SYSTEM_PROMPT_FILE` / `BUZZ_ACP_SYSTEM_PROMPT_FILE` | `./system-prompt.md` | Fallback system prompt file loaded only when `session/new` omits `systemPrompt` or uses `{ mode: "append" }`. |
 | `ACP_MAX_ITERATIONS` / `BUZZ_MAX_ITERATIONS` | `15` (`25` for coder/builder) | Max model iterations per turn (`AGENT_ROLE=coder` or `builder`, or model id containing `coder`, defaults to `25`). |
-| `ACP_WRAPUP_ITERATIONS` | `2` | Bounded `0..5` wrap-up iterations (with tools removed) when hitting iteration limit or circuit breaker. |
-| `ACP_REPLY_NUDGES` | `1` | Bounded `0..3` tool-free nudges when a Buzz event turn ends with non-empty plain text and has not posted via a reply tool/event. |
+| `ACP_WRAPUP_ITERATIONS` | `2` | Bounded `0..5` wrap-up iterations when hitting iteration limit or circuit breaker (tools stay available except previously failed calls refused by the breaker). |
+| `ACP_REPLY_NUDGES` | `1` | Bounded `0..3` nudges when a Buzz event turn ends with non-empty plain text without calling a posting tool or publishing an event id. |
 | `ACP_LOOKUP_TOOLS` | `knowledge_search,knowledge_show,knowledge_evidence` | Comma-separated tool names ordered after `meeting_speak` in parallel batches. |
 | `GEMINI_REQUEST_TIMEOUT_MS` | `90000` | Per-HTTP attempt stall/request timeout (`ms`). |
 | `GEMINI_FIRST_EVENT_TIMEOUT_MS` | `300000` | Maximum wait (`ms`) for first meaningful SSE event (guards against silent queue holds). |
