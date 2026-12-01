@@ -99,7 +99,9 @@ export interface SpawnAdapterOptions {
   run?: (io: {
     send: (frame: Record<string, unknown>) => void;
     closeStdin: () => void;
+    signalProcess: (sig?: NodeJS.Signals) => boolean;
     stdout: () => string;
+    stderr: () => string;
     messages: () => Array<Record<string, unknown>>;
   }) => Promise<void>;
 }
@@ -241,7 +243,9 @@ export async function runSpawnedAdapter(opts: SpawnAdapterOptions): Promise<{
       await opts.run({
         send,
         closeStdin,
+        signalProcess: (sig = 'SIGTERM') => child.kill(sig),
         stdout: () => stdout,
+        stderr: () => stderr,
         messages: parseMessages
       });
     }

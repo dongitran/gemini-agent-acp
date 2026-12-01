@@ -153,4 +153,20 @@ describe('metricLabels & initMetrics', () => {
     await expect(m.flush?.(200) ?? Promise.resolve()).resolves.toBeUndefined();
     await expect(m.shutdown()).resolves.toBeUndefined();
   });
+
+  it('validates GEMINI_MODEL before seeding zero token series', async () => {
+    const exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+    const reader = new PeriodicExportingMetricReader({ exporter, exportIntervalMillis: 3_600_000 });
+    const m = initMetrics(
+      {
+        GEMINI_MODEL: '../bad/model',
+        OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: 'http://unused.invalid/v1/metrics'
+      },
+      { reader }
+    ) as NonNullable<ReturnType<typeof initMetrics>> & { flush: () => Promise<void> };
+    await m.flush();
+    const seeded = collect(exporter).get('gemini_tokens_total')!;
+    expect(seeded.every((d) => d.attributes.model === 'gemini-3.8-flash')).toBe(true);
+    await m.shutdown();
+  });
 });

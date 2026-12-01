@@ -422,4 +422,44 @@ describe('McpClient', () => {
       await client.close();
     }
   });
+
+  it('warns and retries countTokens validation on subsequent calls after a transient error', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-mcp-transient-'));
+    tempDirs.push(dir);
+    const toolsJson = JSON.stringify([
+      { name: 'ok_tool', description: 'ok', inputSchema: { type: 'object', properties: {} } },
+      { name: 'bad_tool', description: 'bad', inputSchema: { type: 'object', properties: {} } }
+    ]);
+    let calls = 0;
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    await withEnv({ MOCK_MCP_TOOLS_JSON: toolsJson }, async () => {
+      const client = new McpClient(MOCK_MCP, [], {
+        toolTimeoutMs: 5000,
+        checkDeclarations: async (batch) => {
+          calls += 1;
+          if (calls === 1) {
+            return { ok: false, kind: 'transient', status: 503, message: 'Service Unavailable' };
+          }
+          return batch.some((d) => d.name === 'bad_tool')
+            ? { ok: false, kind: 'invalid_schema', status: 400, message: 'bad bad_tool' }
+            : { ok: true };
+        }
+      });
+      try {
+        await client.init();
+        const first = await client.getDeclarations();
+        expect(first.map((d) => d.name)).toEqual(['ok_tool', 'bad_tool']);
+        const warned = stderrSpy.mock.calls.some(([chunk]) => String(chunk).includes('transient'));
+        expect(warned).toBe(true);
+
+        const second = await client.getDeclarations();
+        expect(calls).toBeGreaterThan(1);
+        expect(second.map((d) => d.name)).toEqual(['ok_tool']);
+      } finally {
+        stderrSpy.mockRestore();
+        await client.close();
+      }
+    });
+  });
 });

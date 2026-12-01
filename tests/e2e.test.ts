@@ -254,6 +254,32 @@ describe('gemini-agent-acp binary end-to-end', () => {
     });
     expect(runWrapup.messages.find((m) => m.id === 2)?.result).toMatchObject({ stopReason: 'end_turn' });
     expect(runWrapup.requests).toHaveLength(3);
+
+    // 4. SIGTERM received after stdin EOF draining starts must cancel active turns promptly
+    let markGeminiStarted!: () => void;
+    const geminiStarted = new Promise<void>((r) => {
+      markGeminiStarted = r;
+    });
+    const runSigAfterEof = await runSpawnedAdapter({
+      reply: (res) => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(':\n\n');
+        markGeminiStarted();
+        res.on('close', () => res.end());
+      },
+      run: async ({ send, closeStdin, signalProcess, stdout }) => {
+        send({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { sessionId: 's-sig', mcpServers: [] } });
+        await waitFor(() => stdout().includes('"id":1'), 5000, 'session/new before SIGTERM');
+        send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 's-sig', prompt: 'slow work' } });
+        await geminiStarted;
+        closeStdin();
+        await new Promise((r) => setTimeout(r, 50));
+        signalProcess('SIGTERM');
+      }
+    });
+    expect(runSigAfterEof.exitCode).toBe(0);
+    expect(runSigAfterEof.stderr).toContain('Received SIGTERM, cancelling active turns and shutting down');
+    expect(runSigAfterEof.messages.find((m) => m.id === 2)?.result).toMatchObject({ stopReason: 'cancelled' });
   }, 25_000);
 
   it('handles reply nudge and slow first event gracefully', async () => {

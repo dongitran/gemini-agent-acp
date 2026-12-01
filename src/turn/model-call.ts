@@ -193,11 +193,11 @@ export async function callModel(
     const route: { model: string; fallback: string | null } = opts?.overrideModel
       ? {
           model: opts.overrideModel,
-          fallback: opts.overrideModel === config.fallbackModel ? 'retry' : null
+          fallback: opts.overrideModel !== session.model ? 'retry' : null
         }
       : router.route(Date.now(), failedOn, failReason);
 
-    const isFallbackTarget = config.fallbackModel !== null && route.model === config.fallbackModel;
+    const isFallbackTarget = route.model !== session.model;
     const thinkingSel = buildThinkingConfigForRoute(ctx, route.model, isFallbackTarget);
     if (thinkingSel.configuredLevel !== undefined && thinkingSel.effectiveLevel !== thinkingSel.configuredLevel) {
       thinkingAdjusted = true;
@@ -222,11 +222,10 @@ export async function callModel(
       llmSpan?.setAttributes({ 'gemini.wrapup': true });
     }
 
-    const firstEventTimeoutMs = opts?.overrideModel
-      ? Math.max(config.firstEventTimeoutMs, 60_000)
-      : router.firstEventTimeoutMs({ model: route.model, fallback: null }, config.firstEventTimeoutMs);
-    const effectiveFirstEventTimeout =
-      route.fallback !== null ? Math.max(firstEventTimeoutMs, 60_000) : config.firstEventTimeoutMs;
+    const effectiveFirstEventTimeout = router.firstEventTimeoutMs(
+      { model: route.model, fallback: route.fallback !== null ? 'cooldown' : null },
+      config.firstEventTimeoutMs
+    );
 
     let streamedToClient = false;
     const startedAt = Date.now();

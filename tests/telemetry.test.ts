@@ -259,4 +259,31 @@ describe('initTelemetry & OpenInference spans', () => {
       }
     }
   });
+
+  it('trims trace endpoint env vars and falls back across blank overrides', async () => {
+    const savedTraces = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+    const savedOtlp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    try {
+      process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = '   ';
+      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = '';
+      expect(initTelemetry()).toBeNull();
+
+      process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = '';
+      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = '  http://127.0.0.1:9/v1/traces  ';
+      const active = initTelemetry();
+      expect(active).not.toBeNull();
+      await active?.shutdown();
+    } finally {
+      if (savedTraces === undefined) {
+        delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+      } else {
+        process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = savedTraces;
+      }
+      if (savedOtlp === undefined) {
+        delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+      } else {
+        process.env.OTEL_EXPORTER_OTLP_ENDPOINT = savedOtlp;
+      }
+    }
+  });
 });

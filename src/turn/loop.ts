@@ -170,6 +170,8 @@ async function runWrapup(
       if (fnCalls.length === 0) {
         if (answer.accumulator.text().length > 0) {
           session.contents.push(answer.accumulator.content());
+        } else {
+          removeUnansweredNotice(session, noticeContent);
         }
         answer.llmSpan?.end();
         break;
@@ -191,13 +193,17 @@ async function runWrapup(
     throwIfCancelled(ctx);
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(`[gemini-acp:WARN] Session ${session.id}: wrap-up failed (${msg}); committing stopped turn.\n`);
-    const at = session.contents.indexOf(noticeContent);
-    if (at !== -1 && !session.contents.slice(at + 1).some((m) => m.role === 'model')) {
-      session.contents.splice(at, 1);
-    }
+    removeUnansweredNotice(session, noticeContent);
   }
 
   return { iterations: callsMade, posted };
+}
+
+function removeUnansweredNotice(session: SessionState, noticeContent: GeminiContent): void {
+  const at = session.contents.indexOf(noticeContent);
+  if (at !== -1 && !session.contents.slice(at + 1).some((m) => m.role === 'model')) {
+    session.contents.splice(at, 1);
+  }
 }
 
 function endStoppedTurn(
@@ -255,6 +261,7 @@ export async function runTurn(
   let nudged = 0;
   let stop: TurnStop | null = null;
   let streamedVisibleInTurn = false;
+  let thoughtsOnlyTruncatedOnce = false;
   const breaker = new ToolErrorBreaker();
 
   try {
@@ -372,12 +379,14 @@ export async function runTurn(
 
       if (answer.action === 'truncated') {
         if (calls.length > 0) {
+          thoughtsOnlyTruncatedOnce = false;
           answer.llmSpan?.end('Tool execution truncated due to token limits.');
           appendTruncatedToolErrors(ctx, answer, calls);
           completedSteps += 1;
           continue;
         }
         if (text.length > 0) {
+          thoughtsOnlyTruncatedOnce = false;
           session.contents.push(answer.accumulator.content());
           answer.llmSpan?.end();
           throwIfCancelled(ctx);
@@ -389,9 +398,10 @@ export async function runTurn(
           void deps.telemetry?.backgroundFlush();
           return { stopReason: 'max_tokens', usage: usage.toAcp() };
         }
-        // Thoughts only (or includeThoughts:false empty text with continuationToken): do not push empty model turn.
+        // Thoughts only (or includeThoughts:false empty text with continuationToken): allow at most one corrective retry.
         answer.llmSpan?.end(finishReason ?? 'MAX_TOKENS');
-        if (iteration < deps.config.maxIterations) {
+        if (!thoughtsOnlyTruncatedOnce && iteration < deps.config.maxIterations) {
+          thoughtsOnlyTruncatedOnce = true;
           session.contents.push({ role: 'user', parts: [{ text: correctiveNotice(finishReason ?? 'MAX_TOKENS') }] });
           continue;
         }
@@ -406,6 +416,7 @@ export async function runTurn(
       }
 
       // action === 'answer' (STOP or equivalent completed response)
+      thoughtsOnlyTruncatedOnce = false;
       if (calls.length === 0) {
         if (answer.accumulator.hasVisibleOutputOrCalls() || answer.accumulator.thoughtText().length > 0) {
           session.contents.push(answer.accumulator.content());

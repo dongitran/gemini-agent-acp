@@ -26,6 +26,7 @@ export interface ValidateDeclarationsResult {
   kept: GeminiFunctionDeclaration[];
   dropped: Array<{ name: string; message: string }>;
   authError?: string;
+  transientError?: string;
 }
 
 export type CheckDeclarationsFn = (batch: readonly GeminiFunctionDeclaration[]) => Promise<CountTokensResult>;
@@ -225,7 +226,7 @@ export async function validateDeclarations(
     return { kept: [...decls], dropped: [], authError: whole.message };
   }
   if (whole.kind === 'transient') {
-    return { kept: [...decls], dropped: [] };
+    return { kept: [...decls], dropped: [], transientError: whole.message };
   }
 
   const bisect = async (
@@ -244,8 +245,11 @@ export async function validateDeclarations(
         return { kept: [], dropped: [{ name: only.name, message: knownInvalidMessage }] };
       }
       const single = await checkBatch(slice);
-      if (single.ok || single.kind === 'transient') {
+      if (single.ok) {
         return { kept: [only], dropped: [] };
+      }
+      if (single.kind === 'transient') {
+        return { kept: [only], dropped: [], transientError: single.message };
       }
       if (single.kind === 'auth') {
         return { kept: [...decls], dropped: [], authError: single.message };
@@ -264,8 +268,11 @@ export async function validateDeclarations(
         return { kept: [], dropped: [] };
       }
       const res = await checkBatch(half);
-      if (res.ok || res.kind === 'transient') {
+      if (res.ok) {
         return { kept: [...half], dropped: [] };
+      }
+      if (res.kind === 'transient') {
+        return { kept: [...half], dropped: [], transientError: res.message };
       }
       if (res.kind === 'auth') {
         return { kept: [...decls], dropped: [], authError: res.message };
@@ -281,9 +288,11 @@ export async function validateDeclarations(
     if (rightRes.authError !== undefined) {
       return rightRes;
     }
+    const transientError = leftRes.transientError ?? rightRes.transientError;
     return {
       kept: [...leftRes.kept, ...rightRes.kept],
-      dropped: [...leftRes.dropped, ...rightRes.dropped]
+      dropped: [...leftRes.dropped, ...rightRes.dropped],
+      ...(transientError !== undefined ? { transientError } : {})
     };
   };
 
@@ -497,14 +506,21 @@ export class McpClient {
           this.cachedTools = result.kept;
           return this.cachedTools;
         }
+        if (result.transientError !== undefined) {
+          process.stderr.write(
+            `[gemini-acp:WARN] Tool schema check encountered transient error (${result.transientError}); will retry validation next call.\n`
+          );
+        }
         for (const item of result.dropped) {
           process.stderr.write(`[gemini-acp:WARN] Dropping invalid MCP tool schema "${item.name}": ${item.message}\n`);
           this.onDropped?.(item.name, item.message);
         }
         this.cachedTools = result.kept;
-        this.validatedDeclarations = result.kept;
-        this.lastValidatedKey = toolsKey;
         this.lastDroppedCount = result.dropped.length;
+        if (result.transientError === undefined) {
+          this.validatedDeclarations = result.kept;
+          this.lastValidatedKey = toolsKey;
+        }
         return this.cachedTools;
       }
 

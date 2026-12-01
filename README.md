@@ -29,7 +29,7 @@ gemini-agent-acp --version
    - `process.stdout` carries strictly valid ACP NDJSON frames; all diagnostics route to `process.stderr`.
    - `resolveApiKey` reads only `GEMINI_API_KEY` and `GOOGLE_API_KEY` (process environment first, then `/run/agent-secrets/env`), registers all key values for pre-truncation redaction (`AQ.` + `AIza` patterns plus literal matches), and deletes Gemini key variables from `process.env` before spawning MCP subprocesses or initializing exporters.
    - `GEMINI_BASE_URL` accepts only `https://` URLs (anywhere) or plain `http://` to loopback hosts (`localhost`, `127.0.0.1`, `[::1]`); invalid URLs refuse model calls before sending credentials.
-   - Child MCP processes run with an explicit environment allowlist plus stripped sensitive keys (`BUZZ_PRIVATE_KEY`, `BUZZ_AUTH_TAG`, `GITLAB_TOKEN`, `GITHUB_TOKEN`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `PHOENIX_API_KEY`).
+   - Child MCP processes inherit filtered environment variables: model provider keys and administrative/secret variables (`GEMINI_*`, `GOOGLE_*`, `DEEPSEEK_*`, `OPENAI_*`, `ANTHROPIC_*`, `*ADMIN*`, `*NSEC*`, `IDENTITY__*`, `*_SECRET`) are stripped while preserved Buzz/GitLab tokens (`BUZZ_PRIVATE_KEY`, `BUZZ_AUTH_TAG`, `GITLAB_TOKEN`, `USER_TOKEN`, `AUTH_TAG`, `CLIENT_AUTH_KEY`) remain available to MCP tools.
 
 2. **Gemini Developer API Streaming & Thinking Continuity (`src/gemini/sse.ts`, `src/gemini/route.ts`, `src/turn/model-call.ts`)**:
    - Streams `POST /{apiVersion}/models/{model}:streamGenerateContent?alt=sse` with `x-goog-api-key` header (never in query parameters).
@@ -38,7 +38,7 @@ gemini-agent-acp --version
    - Handles transient `429` / `503` / network stalls (`GEMINI_FIRST_EVENT_TIMEOUT_MS`), routes to `GEMINI_FALLBACK_MODEL` on cooldown, recovers cleanly from `MALFORMED_FUNCTION_CALL`, `PUP_LIMITED_DISABLED`, `MAX_TOKENS`, and blocked prompt/safety responses, and honors session steering (`_session/steering`) and cooperative cancellation (`session/cancel`) with atomic rollback.
 
 3. **MCP Tool Safety & Schema Bisection (`src/mcp-client.ts`)**:
-   - Normalizes Draft-04 / JSON Schema constructs (`exclusiveMinimum`, tuples, nullable types, unsupported string formats) into valid Gemini `functionDeclarations`.
+   - Normalizes Draft-04 boolean `exclusiveMinimum` / `exclusiveMaximum` and strips dangling `required` entries absent from `properties` into valid Gemini `functionDeclarations`.
    - Validates tool batches via free `:countTokens` at startup and isolates/drops any single broken declaration via binary bisection so one malformed schema cannot break all turns.
    - Orders `meeting_speak` calls before lookup tools (`ACP_LOOKUP_TOOLS`) in parallel tool batches so spoken replies fire cleanly alongside searches.
 
@@ -62,8 +62,8 @@ gemini-agent-acp --version
 | `GEMINI_FALLBACK_MODEL` | unset | Optional failover model on `429`/`5xx`/first-event stall (ignored if equal to primary). |
 | `GEMINI_AVAILABLE_MODELS` | `gemini-4-hydrogen,gemini-3.8-flash,gemini-3.5-flash-lite` | Comma-separated model catalog advertised in `session/new` (`primary` and `fallback` are always included). |
 | `GEMINI_TEMPERATURE` | `1.0` | Finite float in `[0, 2]`. |
-| `GEMINI_THINKING_LEVEL` | unset (model default) | `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `XHIGH` (or `default` / `off` / numeric legacy budget handling). |
-| `GEMINI_FALLBACK_THINKING_LEVEL` | `HIGH` (or inherits `GEMINI_THINKING_LEVEL` unless invalid) | Thinking level applied when failing over to `GEMINI_FALLBACK_MODEL`. |
+| `GEMINI_THINKING_LEVEL` | unset (model default) | `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `XHIGH` (other values are ignored with a warning). |
+| `GEMINI_FALLBACK_THINKING_LEVEL` | unset (model default) | Thinking level applied when failing over to `GEMINI_FALLBACK_MODEL`. |
 | `GEMINI_THINKING_BUDGET` | unset | Integer `>= -1` (`0` disables on supported Gemini 2.5 models; ignored when `GEMINI_THINKING_LEVEL` is set). |
 | `GEMINI_INCLUDE_THOUGHTS` | `false` | `true` \| `false`; streams `agent_thought_chunk` updates to the ACP client when returned by the API. |
 | `GEMINI_SAFETY_THRESHOLD` | unset | Optional uniform safety threshold applied across the 5 standard harm categories. |
@@ -80,7 +80,7 @@ gemini-agent-acp --version
 | `ACP_SYSTEM_PROMPT_FILE` / `BUZZ_ACP_SYSTEM_PROMPT_FILE` | `./system-prompt.md` | Fallback system prompt file loaded only when `session/new` omits `systemPrompt` or uses `{ mode: "append" }`. |
 | `ACP_MAX_ITERATIONS` / `BUZZ_MAX_ITERATIONS` | `15` (`25` for coder/builder) | Max model iterations per turn (`AGENT_ROLE=coder` or `builder`, or model id containing `coder`, defaults to `25`). |
 | `ACP_WRAPUP_ITERATIONS` | `2` | Bounded `0..5` wrap-up iterations (with tools removed) when hitting iteration limit or circuit breaker. |
-| `ACP_REPLY_NUDGES` | `1` | Bounded `0..3` tool-free nudges when the model stops with empty user-visible output. |
+| `ACP_REPLY_NUDGES` | `1` | Bounded `0..3` tool-free nudges when a Buzz event turn ends with non-empty plain text and has not posted via a reply tool/event. |
 | `ACP_LOOKUP_TOOLS` | `knowledge_search,knowledge_show,knowledge_evidence` | Comma-separated tool names ordered after `meeting_speak` in parallel batches. |
 | `GEMINI_REQUEST_TIMEOUT_MS` | `90000` | Per-HTTP attempt stall/request timeout (`ms`). |
 | `GEMINI_FIRST_EVENT_TIMEOUT_MS` | `300000` | Maximum wait (`ms`) for first meaningful SSE event (guards against silent queue holds). |
@@ -94,7 +94,7 @@ gemini-agent-acp --version
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Enables OTLP/HTTP trace export (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` wins). |
 | `OTEL_SERVICE_NAME` | `gemini-agent` | Service name resource attribute on spans. |
 | `PHOENIX_PROJECT_NAME` | `default` | OpenInference `openinference.project.name` resource attribute. |
-| `PHOENIX_API_KEY` | unset | Sent as `Authorization: Bearer <token>` on trace exports; redacted and stripped from MCP child env. |
+| `PHOENIX_API_KEY` | unset | Sent as `Authorization: Bearer <token>` on trace exports and registered for log/trace redaction. |
 | `AGENT_ID` / `AGENT_COMMUNITY` | `""` | Resource/metric labels identifying agent and community. |
 | `OTEL_CAPTURE_LLM_MESSAGES` | `false` | Opt-in redacted input/output message attributes on LLM spans. |
 | `OTEL_CAPTURE_LLM_TOOL_SCHEMAS` | `false` | Opt-in tool declaration attributes (effective only when `OTEL_CAPTURE_LLM_MESSAGES=true`). |
@@ -117,7 +117,7 @@ gemini-agent-acp --version
 Line-delimited JSON-RPC 2.0 over `stdin` / `stdout`:
 
 - **`initialize`**: Negotiates `protocolVersion` (`2` when client sends `protocolVersion: 2` with `clientInfo` object, otherwise `1`), advertises `agentCapabilities` (`loadSession: false`, `sessionCapabilities: { close: {}, delete: {} }`) and `_meta.steering.supported: true`.
-- **`session/new`**: Requires empty `mcpServers` (tools are loaded from `ACP_MCP_COMMAND`). Resolves `systemInstruction` from string or structured `{ mode: 'append' | 'replace', content }` without duplicating `./system-prompt.md` when replacing. Returns `sessionId`, `models`, and v2 `configOptions` (`model`, `thinking_level`).
+- **`session/new`**: Requires empty `mcpServers` (tools are loaded from `ACP_MCP_COMMAND`). Resolves `systemInstruction` from string or structured `{ mode: 'override' | 'append', content }` (or `_meta.systemPrompt: { append }`) without duplicating `./system-prompt.md` on `override` or plain string. Returns `sessionId`, `models`, and v2 `configOptions` (`model`, `thinking_level`).
 - **`session/set_model`** / **`session/set_config_option`**: Switches active `model` or `thinking_level` (`MINIMAL`..`XHIGH`, or `default`) between turns (rejected with `-32000` while a turn is active).
 - **`session/prompt`**: Runs the turn loop, streaming `session/update` notifications (`agent_thought_chunk`, `agent_message_chunk`, `tool_call`, `tool_call_update`, `usage_update`) and returning `{ stopReason, sessionId, usage }`.
 - **`session/cancel`**: Aborts the active request/tool execution and restores transactional conversation history.

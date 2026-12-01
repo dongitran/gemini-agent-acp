@@ -11,7 +11,7 @@ import {
   PeriodicExportingMetricReader,
   type MetricReader
 } from '@opentelemetry/sdk-metrics';
-import { DEFAULT_MODEL, parsePositiveInt, type Env } from './config.js';
+import { parsePositiveInt, resolveModel, type Env } from './config.js';
 import { PACKAGE_VERSION } from './package-info.js';
 import type { MetricsPort, RunRecord } from './ports.js';
 
@@ -115,7 +115,7 @@ export function initMetrics(
       }
     };
 
-    const initialModel = (env.GEMINI_MODEL ?? '').trim().replace(/^models\//, '') || DEFAULT_MODEL;
+    const initialModel = resolveModel(env).model;
     ensureSeeded(initialModel);
 
     const flush = async (timeoutMs = 1500): Promise<void> => {

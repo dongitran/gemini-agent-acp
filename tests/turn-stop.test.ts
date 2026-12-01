@@ -215,5 +215,18 @@ describe('turn stop descriptions, canonicalArgs, notices', () => {
     expect(correctiveNotice('MALFORMED\n_FUNCTION_CALL')).toBe(
       '[gemini-agent-acp: your last answer was MALFORMED _FUNCTION_CALL; answer differently or end the turn]'
     );
+
+    const modelOutputStop = {
+      reason: 'circuit_breaker' as const,
+      rule: 'repeat' as const,
+      tools: ['__model_output__'],
+      calls: [{ name: '__model_output__', args: '{}' }],
+      error: 'MALFORMED_FUNCTION_CALL'
+    };
+    expect(describeTurnStop(modelOutputStop)).toContain('model output');
+    expect(describeTurnStop(modelOutputStop)).not.toContain('__model_output__');
+    const modelWrapup = wrapupNotice(modelOutputStop);
+    expect(modelWrapup).not.toContain('__model_output__');
+    expect(modelWrapup).not.toMatch(/tool calls/);
   });
 });

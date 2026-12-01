@@ -508,7 +508,8 @@ export function initTelemetry(options?: TelemetryOptions): TelemetryPort | null 
   }
 
   const tracesEndpoint =
-    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT ?? process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    (process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT ?? '').trim() ||
+    (process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? '').trim();
   const injectedProcessor = options?.spanProcessor;
   if (!tracesEndpoint && !injectedProcessor) {
     return null;

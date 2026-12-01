@@ -147,11 +147,14 @@ export function describeBreakerRule(rule: BreakerRule | null | undefined): strin
     : `${BREAKER_THRESHOLD.toString()} identical tool errors in a row`;
 }
 
+const MODEL_OUTPUT_TOOL = '__model_output__';
+
 export function describeTurnStop(stop: TurnStop): string {
   if (stop.reason === 'iteration_limit') {
     return `iteration limit: all ${stop.limit.toString()} model calls of the turn were used (ACP_MAX_ITERATIONS)`;
   }
-  const from = stop.tools.length > 0 ? stop.tools.join(', ') : 'a tool';
+  const names = stop.tools.map((t) => (t === MODEL_OUTPUT_TOOL ? 'model output' : t));
+  const from = names.length > 0 ? names.join(', ') : 'a tool';
   return `circuit breaker: ${describeBreakerRule(stop.rule)} from ${from}`;
 }
 
@@ -192,7 +195,14 @@ function quoted(names: readonly string[]): string {
 }
 
 function breakerSentence(stop: Extract<TurnStop, { reason: 'circuit_breaker' }>): string {
-  const safe = stop.tools.filter((name) => SAFE_TOOL_NAME.test(name));
+  const realTools = stop.tools.filter((name) => name !== MODEL_OUTPUT_TOOL);
+  if (realTools.length === 0 && stop.tools.includes(MODEL_OUTPUT_TOOL)) {
+    return (
+      'Your last model outputs failed repeatedly without producing a usable response. ' +
+      'The turn is being stopped, so respond directly without repeating that pattern.'
+    );
+  }
+  const safe = realTools.filter((name) => SAFE_TOOL_NAME.test(name));
   const dontRepeat = 'The turn is being stopped, so do not repeat them: the same calls will not run again.';
   if (stop.rule === 'errors_in_a_row') {
     const which = safe.length > 0 ? ` (your ${quoted(safe)} calls)` : '';

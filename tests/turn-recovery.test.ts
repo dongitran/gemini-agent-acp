@@ -245,4 +245,87 @@ describe('turn recovery, tool ordering, thinking adjustment, and compaction', ()
     // Before request 6 (after 5 steps completed), history had 5 units > 2 + 2 = 4, so it compacted to 2 units (anchor unit 1 + latest unit 5 => 1 user prompt + 4 model/fr turns = 5 contents).
     expect(h.server.requests[5]!.body.contents).toHaveLength(5);
   });
+
+  it('preserves session thinking_level and default override when switching active model to GEMINI_FALLBACK_MODEL', async () => {
+    const h = await createTurnHarness({
+      defaultModel: 'gemini-3.8-flash',
+      availableModels: ['gemini-3.8-flash', 'gemini-4-hydrogen'],
+      config: {
+        fallbackModel: 'gemini-4-hydrogen',
+        thinking: {
+          primary: { thinkingLevel: 'LOW', includeThoughts: false },
+          fallback: { thinkingLevel: 'HIGH', includeThoughts: false }
+        }
+      },
+      handler: (res) => sseReply(res, textAnswer('ok'), 'gemini-4-hydrogen')
+    });
+    cleanups.push(h.cleanup);
+
+    await h.router.handle({
+      jsonrpc: '2.0',
+      id: 901,
+      method: 'session/set_model',
+      params: { sessionId: 'test-session', modelId: 'gemini-4-hydrogen' }
+    });
+    await h.router.handle({
+      jsonrpc: '2.0',
+      id: 902,
+      method: 'session/set_config_option',
+      params: { sessionId: 'test-session', configId: 'thinking_level', value: 'MEDIUM' }
+    });
+    await h.startPrompt('use medium').result;
+    expect(h.server.requests[0]!.model).toBe('gemini-4-hydrogen');
+    expect(h.server.requests[0]!.body.generationConfig?.thinkingConfig).toEqual({ thinkingLevel: 'MEDIUM' });
+
+    await h.router.handle({
+      jsonrpc: '2.0',
+      id: 903,
+      method: 'session/set_config_option',
+      params: { sessionId: 'test-session', configId: 'thinking_level', value: 'default' }
+    });
+    await h.startPrompt('use model default').result;
+    expect(h.server.requests[1]!.body.generationConfig?.thinkingConfig).toBeUndefined();
+  });
+
+  it('stops after one corrective retry on repeated thoughts-only MAX_TOKENS/CONTINUATION instead of looping to maxIterations', async () => {
+    const h = await createTurnHarness({
+      config: { maxIterations: 20 },
+      handler: (res) => {
+        sseReply(res, [
+          { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'thinking' }] }, finishReason: 'MAX_TOKENS' }] }
+        ]);
+      }
+    });
+    cleanups.push(h.cleanup);
+
+    const res = await h.startPrompt('ponder forever').result;
+    expect(res?.result).toMatchObject({ stopReason: 'max_tokens' });
+    expect(h.server.requests).toHaveLength(2);
+  });
+
+  it('drops unanswered wrap-up notice from session history if wrap-up ends in thoughts-only MAX_TOKENS', async () => {
+    const h = await createTurnHarness({
+      config: { maxIterations: 1, wrapupIterations: 1 },
+      handler: (res, n) => {
+        if (n === 1) {
+          sseReply(res, callAnswer([{ id: 'c1', name: 'meeting_wait' }]));
+          return;
+        }
+        if (n === 2) {
+          sseReply(res, [{ candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'thinking' }] }, finishReason: 'MAX_TOKENS' }] }]);
+          return;
+        }
+        sseReply(res, textAnswer('Next turn works.'));
+      }
+    });
+    cleanups.push(h.cleanup);
+
+    const r1 = await h.startPrompt('step limit').result;
+    expect(r1?.result).toMatchObject({ stopReason: 'max_turn_requests' });
+
+    const r2 = await h.startPrompt('next').result;
+    expect(r2?.result).toMatchObject({ stopReason: 'end_turn' });
+    const historyTexts = h.server.requests[2]!.body.contents.flatMap((c) => c.parts.map((p) => p.text ?? ''));
+    expect(historyTexts.some((t) => t.includes('this turn is being stopped'))).toBe(false);
+  });
 });

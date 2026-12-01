@@ -254,7 +254,8 @@ const rl = readline.createInterface({
 });
 
 const inFlightHandlers = new Set<Promise<void>>();
-let shuttingDown = false;
+let eofDraining = false;
+let signalShuttingDown = false;
 
 rl.on('line', (line: string) => {
   const trimmed = line.trim();
@@ -279,49 +280,61 @@ rl.on('line', (line: string) => {
   }
 });
 
-async function drainAndExit(signal?: string): Promise<void> {
-  if (shuttingDown) {
+async function shutdownBySignal(signal: string): Promise<void> {
+  if (signalShuttingDown) {
     return;
   }
-  shuttingDown = true;
+  signalShuttingDown = true;
+  console.info(`Received ${signal}, cancelling active turns and shutting down...`);
+  const forceTimer = setTimeout(() => process.exit(0), 4500);
+  forceTimer.unref();
+  router.cancelAll();
+  await Promise.race([
+    Promise.allSettled([...inFlightHandlers]).then(() => router.idle()),
+    sleep(3000)
+  ]);
+  await Promise.race([
+    Promise.allSettled([mcp.close(), telemetry?.shutdown(), metrics?.shutdown()]),
+    sleep(1200)
+  ]);
+  clearTimeout(forceTimer);
+  process.exit(0);
+}
 
-  if (signal) {
-    console.info(`Received ${signal}, cancelling active turns and shutting down...`);
-    const forceTimer = setTimeout(() => process.exit(0), 4500);
-    forceTimer.unref();
-    router.cancelAll();
-    await Promise.race([
-      Promise.allSettled([...inFlightHandlers]).then(() => router.idle()),
-      sleep(3000)
-    ]);
-    await Promise.race([
-      Promise.allSettled([mcp.close(), telemetry?.shutdown(), metrics?.shutdown()]),
-      sleep(1200)
-    ]);
-    clearTimeout(forceTimer);
-    process.exit(0);
+async function drainOnEof(): Promise<void> {
+  if (eofDraining || signalShuttingDown) {
+    return;
   }
+  eofDraining = true;
 
-  // On stdin EOF: allow all queued/active prompts to complete normally before shutting down.
-  while (inFlightHandlers.size > 0) {
+  // On stdin EOF: allow all queued/active prompts to complete normally unless a signal cancels shutdown.
+  while (inFlightHandlers.size > 0 && !signalShuttingDown) {
     await Promise.allSettled([...inFlightHandlers]);
   }
+  if (signalShuttingDown) {
+    return;
+  }
   await router.idle();
+  if (signalShuttingDown) {
+    return;
+  }
   await Promise.race([
     Promise.allSettled([mcp.close(), telemetry?.shutdown(), metrics?.shutdown()]),
     sleep(2000)
   ]);
-  process.exit(0);
+  if (!signalShuttingDown) {
+    process.exit(0);
+  }
 }
 
 rl.on('close', () => {
-  void drainAndExit();
+  void drainOnEof();
 });
 
 process.on('SIGTERM', () => {
-  void drainAndExit('SIGTERM');
+  void shutdownBySignal('SIGTERM');
 });
 
 process.on('SIGINT', () => {
-  void drainAndExit('SIGINT');
+  void shutdownBySignal('SIGINT');
 });
