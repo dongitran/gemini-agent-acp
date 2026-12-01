@@ -43,6 +43,16 @@ export interface ApiKeyResolution {
   warnings: string[];
 }
 
+function extractReadErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(code)) {
+      return code;
+    }
+  }
+  return err instanceof Error && err.name ? err.name : 'read_error';
+}
+
 /**
  * Resolves the Gemini API key strictly from `GEMINI_API_KEY` or `GOOGLE_API_KEY` (env first, else `/run/agent-secrets/env`),
  * never falling back to unrelated secrets, while collecting every non-preserved `GEMINI_*` / `GOOGLE_*` env value for redaction.
@@ -71,9 +81,14 @@ export function resolveApiKey(env: Env, secretsPath = '/run/agent-secrets/env'):
   }
 
   if (key === null && existsSync(secretsPath)) {
+    let rawFile: string | null = null;
     try {
+      rawFile = readFileSync(secretsPath, 'utf8');
+    } catch (err: unknown) {
+      warnings.push(`Could not read ${secretsPath} (${extractReadErrorCode(err)})`);
+    }
+    if (rawFile !== null) {
       const fileEntries = new Map<string, string>();
-      const rawFile = readFileSync(secretsPath, 'utf8');
       for (const line of rawFile.split('\n')) {
         const trimmed = line.trim();
         if (!trimmed || trimmed.startsWith('#')) {
@@ -102,9 +117,6 @@ export function resolveApiKey(env: Env, secretsPath = '/run/agent-secrets/env'):
           break;
         }
       }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      warnings.push(`Could not read ${secretsPath}: ${msg}`);
     }
   }
 
