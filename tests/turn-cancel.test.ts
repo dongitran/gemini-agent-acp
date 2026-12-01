@@ -63,7 +63,14 @@ describe('turn cancellation (session/cancel)', () => {
     cleanups.push(h.cleanup);
 
     const p = h.startPrompt('run tools');
-    await waitUntil(() => h.sentFrames.some((f) => JSON.stringify(f).includes('c_w')), 5000, 'c_w start');
+    await waitUntil(
+      () =>
+        h.sentFrames.some((f) => JSON.stringify(f).includes('c_w')) &&
+        fs.existsSync(callLog) &&
+        fs.readFileSync(callLog, 'utf8').includes('meeting_wait'),
+      5000,
+      'c_w start on MCP server'
+    );
     const t0 = Date.now();
     await h.cancel();
     const res = await p.result;
