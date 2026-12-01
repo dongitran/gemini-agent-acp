@@ -1,0 +1,258 @@
+# Trusted Publishing points to this workflow filename (ci.yml); keep publish here.
+name: ci
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish gemini-agent-acp to npm (skips when this version is already published)
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Lint and typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+  test:
+    name: Test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run sequential unit tests with coverage (Node 24)
+        if: matrix.node == 24
+        run: npm run test:coverage
+
+      - name: Run sequential unit tests
+        if: matrix.node != 24
+        run: npm run test:ci
+
+  package:
+    name: Verify package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      integrity: ${{ steps.verify.outputs.integrity }}
+      sha512_hex: ${{ steps.verify.outputs.sha512_hex }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Verify registry signatures of installed dependencies
+        run: npm audit signatures
+
+      - name: Build
+        run: npm run build
+
+      - name: Verify the tarball and run its binary
+        id: verify
+        run: npm run verify:package -- --out-dir dist-pack
+
+      - name: Upload verified package tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-tarball
+          path: dist-pack/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  gate:
+    name: CI gate
+    if: ${{ always() }}
+    needs:
+      - lint
+      - test
+      - package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every CI job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in ${RESULTS}; do
+            if [ "${result}" != "success" ]; then
+              echo "A required job ended as '${result}'." >&2
+              exit 1
+            fi
+          done
+
+  publish:
+    name: Publish gemini-agent-acp to npm
+    needs: [gate, package]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && vars.NPM_TRUSTED_PUBLISHING_READY == 'true') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish == true))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      published: ${{ steps.publish_check.outputs.should_publish }}
+      version: ${{ steps.publish_check.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Download verified package tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: npm-tarball
+          path: dist-pack
+
+      - name: Verify downloaded tarball SHA-512 integrity
+        env:
+          EXPECTED_SHA512_HEX: ${{ needs.package.outputs.sha512_hex }}
+          EXPECTED_INTEGRITY: ${{ needs.package.outputs.integrity }}
+        run: |
+          set -- dist-pack/*.tgz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "Expected exactly one downloaded tarball in dist-pack." >&2
+            exit 1
+          fi
+          tarball="$1"
+          echo "${EXPECTED_SHA512_HEX}  ${tarball}" | sha512sum -c -
+          actual_integrity="sha512-$(openssl dgst -sha512 -binary "${tarball}" | openssl base64 -A)"
+          if [ "${actual_integrity}" != "${EXPECTED_INTEGRITY}" ]; then
+            echo "SRI integrity mismatch: expected ${EXPECTED_INTEGRITY}, got ${actual_integrity}." >&2
+            exit 1
+          fi
+
+      - name: Install dependencies cleanly for registry signature audit
+        run: npm ci --ignore-scripts
+
+      - name: Verify registry signatures of installed dependencies
+        run: npm audit signatures
+
+      - name: Check whether version is already published
+        id: publish_check
+        env:
+          EXPECTED_VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          package_name="$(node -p "require('./package.json').name")"
+          package_version="$(node -p "require('./package.json').version")"
+          if [ "${package_version}" != "${EXPECTED_VERSION}" ]; then
+            echo "Version mismatch: package.json=${package_version}, package job=${EXPECTED_VERSION}." >&2
+            exit 1
+          fi
+          echo "version=${package_version}" >> "$GITHUB_OUTPUT"
+          if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "Version ${package_version} is already published. Skipping npm publish."
+          else
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish verified tarball with npm provenance
+        if: steps.publish_check.outputs.should_publish == 'true'
+        run: |
+          set -- dist-pack/*.tgz
+          npm publish "$1" --provenance --access public
+
+  release:
+    name: Tag and release
+    needs: publish
+    if: needs.publish.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the tag and the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          tag="v${VERSION}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            echo "Release ${tag} already exists."
+          else
+            gh release create "${tag}" --target "${COMMIT}" --title "${tag}" --generate-notes --latest
+          fi
