@@ -1,0 +1,491 @@
+[
+ {
+  "name": "meeting_join",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "url": {
+     "type": "string"
+    },
+    "display_name": {
+     "type": "string"
+    },
+    "triggers": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "announce": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "vocabulary": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "voice": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "language": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "url",
+    "display_name"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_wait",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "timeout_seconds": {
+     "default": 40,
+     "type": "number"
+    },
+    "context_seconds": {
+     "default": 120,
+     "type": "number"
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_speak",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "text"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_hold",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_screen_pages",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_screen_show",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "page": {
+     "type": "string"
+    },
+    "title": {
+     "default": "",
+     "type": "string"
+    }
+   },
+   "required": [
+    "page"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_screen_look",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_screen_act",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "action": {
+     "type": "string"
+    },
+    "target": {
+     "default": "",
+     "type": "string"
+    },
+    "text": {
+     "default": "",
+     "type": "string"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_screen_stop",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_screen_draw",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "template": {
+     "default": "",
+     "type": "string"
+    },
+    "diagram": {
+     "anyOf": [
+      {
+       "description": "A flow to draw, its layout the gate's: the twin writes only what it means. title, steps and links are required.",
+       "properties": {
+        "title": {
+         "description": "at most 80 characters",
+         "type": "string"
+        },
+        "lanes": {
+         "description": "the roles or systems that act, at most 5, each named once; none: one lane",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "steps": {
+         "description": "2 to 12 steps; the longest chain of linked steps has at most 6 steps (a lane may hold more)",
+         "items": {
+          "description": "id and label are required",
+          "properties": {
+           "id": {
+            "description": "a lowercase letter, then lowercase letters, digits or -, at most 32 characters, each id once",
+            "type": "string"
+           },
+           "label": {
+            "description": "at most 40 characters",
+            "type": "string"
+           },
+           "note": {
+            "description": "at most 60 characters",
+            "type": "string"
+           },
+           "lane": {
+            "description": "one of lanes; required when lanes are given",
+            "type": "string"
+           },
+           "kind": {
+            "description": "one of task, check, approval, system, data, send, start, end",
+            "type": "string"
+           },
+           "confirm": {
+            "description": "true for a step the knowledge does not confirm",
+            "type": "boolean"
+           }
+          },
+          "type": "object"
+         },
+         "type": "array"
+        },
+        "links": {
+         "description": "1 to 20 links",
+         "items": {
+          "description": "from and to are required",
+          "properties": {
+           "from": {
+            "description": "a step id",
+            "type": "string"
+           },
+           "to": {
+            "description": "a step id",
+            "type": "string"
+           },
+           "label": {
+            "description": "at most 30 characters",
+            "type": "string"
+           },
+           "kind": {
+            "description": "one of main, branch, error, return",
+            "type": "string"
+           }
+          },
+          "type": "object"
+         },
+         "type": "array"
+        }
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "title": {
+     "default": "",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_screen_point",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "step": {
+     "default": "",
+     "type": "string"
+    },
+    "say": {
+     "default": "",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_sheet_open",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "workbook": {
+     "type": "string"
+    },
+    "sheet": {
+     "default": "",
+     "type": "string"
+    },
+    "title": {
+     "default": "",
+     "type": "string"
+    }
+   },
+   "required": [
+    "workbook"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_sheet_read",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "range": {
+     "type": "string"
+    },
+    "sheet": {
+     "default": "",
+     "type": "string"
+    }
+   },
+   "required": [
+    "range"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_sheet_set",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "cells": {
+     "items": {
+      "properties": {
+       "cell": {
+        "type": "string"
+       },
+       "value": {
+        "type": [
+         "number",
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "cell",
+       "value"
+      ],
+      "type": "object"
+     },
+     "minItems": 1,
+     "type": "array"
+    },
+    "say": {
+     "default": "",
+     "type": "string"
+    },
+    "sheet": {
+     "default": "",
+     "type": "string"
+    }
+   },
+   "required": [
+    "cells"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_sheet_undo",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_sheet_point",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "range": {
+     "type": "string"
+    },
+    "say": {
+     "default": "",
+     "type": "string"
+    },
+    "sheet": {
+     "default": "",
+     "type": "string"
+    }
+   },
+   "required": [
+    "range"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_chat",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "text"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_transcript",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "minutes": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "max_chars": {
+     "default": 20000,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_participants",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_status",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "meeting_leave",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "reason": {
+     "default": "asked",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  }
+ }
+]
