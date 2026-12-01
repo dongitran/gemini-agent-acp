@@ -119,11 +119,19 @@ interface WorkflowDoc {
   jobs?: Record<string, WorkflowJob>;
 }
 
+interface DependabotGroup {
+  patterns?: string[];
+  'dependency-type'?: string;
+  'update-types'?: string[];
+  'applies-to'?: string;
+}
+
 interface DependabotDoc {
   updates?: Array<{
     'package-ecosystem'?: string;
+    'versioning-strategy'?: string;
     cooldown?: { 'default-days'?: number; 'semver-major-days'?: number };
-    groups?: Record<string, { patterns?: string[]; 'dependency-type'?: string; 'update-types'?: string[] }>;
+    groups?: Record<string, DependabotGroup>;
     ignore?: Array<{ 'dependency-name'?: string; 'update-types'?: string[] }>;
   }>;
 }
@@ -196,6 +204,7 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
       const content = readUtf8(`.github/workflows/${wf}`);
       const doc = parseYaml(content) as WorkflowDoc;
       expect(doc.permissions, `${wf} must declare top-level permissions: {}`).toEqual({});
+      expect(doc.on, `${wf} must support manual workflow_dispatch triggers`).toHaveProperty('workflow_dispatch');
 
       const stepUsesRefs = Object.entries(doc.jobs ?? {}).flatMap(([jobId, job]) =>
         (job.steps ?? []).filter((s) => typeof s.uses === 'string').map((s) => `${jobId}:${s.uses}`)
@@ -225,24 +234,27 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
     }
   });
 
-  it('enforces Dependabot cooldown, vitest lockstep grouping, and OTel/Node/TypeScript major ignores', () => {
+  it('enforces Dependabot cooldown, versioning-strategy, security/vitest/typescript-eslint groups, and lockstep ignores', () => {
     const doc = parseYaml(readUtf8('.github/dependabot.yml')) as DependabotDoc;
     const ghaUpdate = (doc.updates ?? []).find((u) => u['package-ecosystem'] === 'github-actions');
     expect(ghaUpdate?.cooldown).toMatchObject({ 'default-days': 7 });
 
     const npmUpdate = (doc.updates ?? []).find((u) => u['package-ecosystem'] === 'npm');
     expect(npmUpdate).toBeDefined();
+    expect(npmUpdate?.['versioning-strategy']).toBe('increase-if-necessary');
     expect(npmUpdate?.cooldown).toMatchObject({ 'default-days': 7, 'semver-major-days': 14 });
 
     const groups = npmUpdate?.groups ?? {};
-    expect(Object.keys(groups)).toEqual(['opentelemetry', 'vitest', 'dev-tooling']);
-    expect(groups.opentelemetry).toEqual({ patterns: ['@opentelemetry/*'], 'update-types': ['patch'] });
+    expect(Object.keys(groups)).toEqual(['security', 'vitest', 'typescript-eslint', 'dev-tooling']);
+    expect(groups.security).toEqual({ 'applies-to': 'security-updates', patterns: ['*'] });
     expect(groups.vitest).toEqual({ patterns: ['vitest', '@vitest/*'], 'update-types': ['major', 'minor', 'patch'] });
+    expect(groups['typescript-eslint']).toEqual({ patterns: ['@typescript-eslint/*'] });
     expect(groups['dev-tooling']).toEqual({ 'dependency-type': 'development', 'update-types': ['minor', 'patch'] });
 
-    const ignoredByDep = new Map((npmUpdate?.ignore ?? []).map((entry) => [entry['dependency-name'] ?? '', entry['update-types'] ?? []]));
+    const ignoredByDep = new Map((npmUpdate?.ignore ?? []).map((entry) => [entry['dependency-name'] ?? '', entry['update-types']]));
     expect(ignoredByDep.get('@types/node')).toEqual(['version-update:semver-major']);
-    expect(ignoredByDep.get('@opentelemetry/*')).toEqual(['version-update:semver-minor', 'version-update:semver-major']);
+    expect(ignoredByDep.has('@opentelemetry/*')).toBe(true);
+    expect(ignoredByDep.get('@opentelemetry/*')).toBeUndefined();
     expect(ignoredByDep.get('typescript')).toEqual(['version-update:semver-major']);
 
     const pkg = JSON.parse(readUtf8('package.json')) as { devDependencies: Record<string, string> };
@@ -348,11 +360,34 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
     expect(String(jobs.release?.if ?? '')).toContain(`needs.${publishId}.outputs.published == 'true'`);
   });
 
-  it('enforces audit.yml omit=dev audit and signatures', () => {
+  it('enforces audit.yml omit=dev audit, signatures, and outdated reporting', () => {
     const audit = readUtf8('.github/workflows/audit.yml');
     expect(audit).toContain('package-manager-cache: false');
     expect(audit).toContain('npm ci --ignore-scripts');
     expect(audit).toContain('npm audit --omit=dev --audit-level=high');
     expect(audit).toContain('npm audit signatures');
+    expect(audit).toContain('npm outdated');
+  });
+
+  it('enforces dependency-review.yml manual dispatch ref resolution and runtime/license guardrails', () => {
+    const raw = readUtf8('.github/workflows/dependency-review.yml');
+    const doc = parseYaml(raw) as WorkflowDoc;
+    const reviewJob = doc.jobs?.review;
+    expect(reviewJob?.permissions).toEqual({ contents: 'read' });
+
+    const steps = reviewJob?.steps ?? [];
+    const checkout = steps.find((s) => s.uses?.startsWith('actions/checkout@'));
+    expect(String(checkout?.with?.['fetch-depth'] ?? '')).toContain('workflow_dispatch');
+
+    const refStep = steps.find((s) => (s.run ?? '').includes('GITHUB_OUTPUT'));
+    expect(refStep).toBeDefined();
+    expect(String(refStep?.if ?? '')).toContain('workflow_dispatch');
+    expect(refStep?.run ?? '').not.toContain('${{');
+
+    const reviewStep = steps.find((s) => s.uses?.startsWith('actions/dependency-review-action@'));
+    expect(reviewStep?.with?.['fail-on-scopes']).toBe('runtime');
+    expect(reviewStep?.with?.['fail-on-severity']).toBe('moderate');
+    expect(String(reviewStep?.with?.['base-ref'] ?? '')).toContain('steps.refs.outputs.base_ref');
+    expect(String(reviewStep?.with?.['head-ref'] ?? '')).toContain('steps.refs.outputs.head_ref');
   });
 });
