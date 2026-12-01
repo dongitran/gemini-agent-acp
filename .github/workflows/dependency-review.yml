@@ -4,12 +4,22 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: Base git ref or commit SHA to compare from (defaults to HEAD~1)
+        required: false
+        type: string
+      head_ref:
+        description: Head git ref or commit SHA to compare to (defaults to HEAD)
+        required: false
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: dependency-review-${{ github.ref }}
-  cancel-in-progress: true
+  group: dependency-review-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   review:
@@ -23,10 +33,37 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name != 'workflow_dispatch' && 1 || 0 }}
+
+      - name: Resolve comparison refs for manual dispatch
+        id: refs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          INPUT_BASE_REF: ${{ inputs.base_ref }}
+          INPUT_HEAD_REF: ${{ inputs.head_ref }}
+        run: |
+          resolve_ref() {
+            local ref="$1"
+            git rev-parse --verify "${ref}^{commit}" 2>/dev/null || git rev-parse --verify "origin/${ref}^{commit}"
+          }
+          if [ -n "${INPUT_HEAD_REF}" ]; then
+            head_sha="$(resolve_ref "${INPUT_HEAD_REF}")"
+          else
+            head_sha="$(git rev-parse --verify HEAD)"
+          fi
+          if [ -n "${INPUT_BASE_REF}" ]; then
+            base_sha="$(resolve_ref "${INPUT_BASE_REF}")"
+          else
+            base_sha="$(git rev-parse --verify "${head_sha}~1" 2>/dev/null || printf '%s' "${head_sha}")"
+          fi
+          echo "base_ref=${base_sha}" >> "${GITHUB_OUTPUT}"
+          echo "head_ref=${head_sha}" >> "${GITHUB_OUTPUT}"
 
       - name: Review dependency changes
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
+          base-ref: ${{ steps.refs.outputs.base_ref }}
+          head-ref: ${{ steps.refs.outputs.head_ref }}
           fail-on-scopes: runtime
           fail-on-severity: moderate
           allow-licenses: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, 0BSD, BlueOak-1.0.0, CC0-1.0, Unlicense

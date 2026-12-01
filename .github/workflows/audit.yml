@@ -42,3 +42,7 @@ jobs:
       - name: List every advisory
         continue-on-error: true
         run: npm audit
+
+      - name: List outdated packages
+        continue-on-error: true
+        run: npm outdated

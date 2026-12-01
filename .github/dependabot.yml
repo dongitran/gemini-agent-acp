@@ -27,16 +27,17 @@ updates:
     cooldown:
       default-days: 7
       semver-major-days: 14
+    # Keep version specifiers accurate while avoiding needless range widening/narrowing on lockfile refreshes.
+    versioning-strategy: increase-if-necessary
     commit-message:
       prefix: chore(deps)
       prefix-development: chore(deps-dev)
     # Order matters: Dependabot assigns each update to the first matching group.
     groups:
-      opentelemetry:
+      security:
+        applies-to: security-updates
         patterns:
-          - '@opentelemetry/*'
-        update-types:
-          - patch
+          - '*'
       # vitest and @vitest/coverage-v8 pin exact matching peer versions and must bump together across majors.
       vitest:
         patterns:
@@ -46,6 +47,9 @@ updates:
           - major
           - minor
           - patch
+      typescript-eslint:
+        patterns:
+          - '@typescript-eslint/*'
       dev-tooling:
         dependency-type: development
         update-types:
@@ -56,11 +60,9 @@ updates:
       - dependency-name: '@types/node'
         update-types:
           - version-update:semver-major
-      # Keep OpenTelemetry packages aligned across API 1.x / SDK 2.x / experimental exporters; bump intentionally by hand.
+      # OpenTelemetry moves by hand across API 1.x / SDK 2.x / experimental exporters: @opentelemetry/sdk-trace-node's
+      # npm `latest` tag (2.12.0) lags behind `latest-2` (2.12.1), so Dependabot patch bumps can split core/resources.
       - dependency-name: '@opentelemetry/*'
-        update-types:
-          - version-update:semver-minor
-          - version-update:semver-major
       # Hold TypeScript on 5.9.x until @typescript-eslint/* drops its <6.1.0 peer cap and tsconfig opts into explicit types for TS 6+.
       - dependency-name: 'typescript'
         update-types:
