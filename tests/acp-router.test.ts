@@ -1,0 +1,352 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  AcpRouter,
+  buildConfigOptions,
+  extractPromptText,
+  resolveSessionSystemPrompt
+} from '../src/acp/router.js';
+import type { AcpDeps, AcpStopReason } from '../src/acp/router.js';
+import type { SessionState } from '../src/acp/session.js';
+import type { TurnUsage } from '../src/acp/usage.js';
+
+interface RpcFrame {
+  jsonrpc: '2.0';
+  id?: string | number;
+  result?: Record<string, unknown>;
+  error?: { code: number; message: string };
+}
+
+function createHarness(overrides: Partial<AcpDeps> = {}) {
+  const sent: RpcFrame[] = [];
+  const readSystemPromptFile = vi.fn(() => 'FILE_PERSONA');
+  const defaultRunTurn = vi.fn<
+    (
+      session: SessionState,
+      id: string | number,
+      promptText: string
+    ) => Promise<{ stopReason: AcpStopReason; usage: ReturnType<TurnUsage['toAcp']> } | { error: string }>
+  >(async () => ({
+    stopReason: 'end_turn',
+    usage: { inputTokens: 10, outputTokens: 5, thoughtTokens: 1, cachedReadTokens: 2, totalTokens: 17 }
+  }));
+
+  const deps: AcpDeps = {
+    send: (frame) => sent.push(frame as RpcFrame),
+    runTurn: defaultRunTurn,
+    readSystemPromptFile,
+    availableModels: ['gemini-3.8-flash', 'gemini-4-hydrogen'],
+    defaultModel: 'gemini-3.8-flash',
+    defaultThinkingLevel: 'LOW',
+    version: '0.1.0',
+    ...overrides
+  };
+
+  const router = new AcpRouter(deps);
+  const lastReply = () => sent.at(-1);
+  return { router, sent, lastReply, readSystemPromptFile, defaultRunTurn };
+}
+
+describe('resolveSessionSystemPrompt & extractPromptText & buildConfigOptions', () => {
+  it('a systemPrompt string from buzz-acp is the whole instruction; the file is not read [B1]', () => {
+    const combined = '[Base]\n…\n[System]\nPERSONA\n[Team Instructions]\n…';
+    expect(resolveSessionSystemPrompt({ systemPrompt: combined }, 'PERSONA')).toEqual({ text: combined });
+    expect(
+      resolveSessionSystemPrompt({ systemPrompt: { mode: 'override', content: [{ type: 'text', text: 'X' }] } }, 'PERSONA')
+    ).toEqual({ text: 'X' });
+    expect(
+      resolveSessionSystemPrompt({ systemPrompt: { mode: 'append', content: [{ type: 'text', text: 'X' }] } }, 'PERSONA')
+    ).toEqual({ text: 'PERSONA\n\nX' });
+    expect(resolveSessionSystemPrompt({ _meta: { systemPrompt: { append: 'X' } } }, 'PERSONA')).toEqual({
+      text: 'PERSONA\n\nX'
+    });
+    expect(resolveSessionSystemPrompt({}, 'PERSONA')).toEqual({ text: 'PERSONA' });
+    expect(resolveSessionSystemPrompt({ systemPrompt: { mode: 'replace' } }, 'PERSONA')).toHaveProperty('error');
+  });
+
+  it('extractPromptText joins text and resource.resource.text blocks with newlines', () => {
+    expect(extractPromptText({ prompt: 'plain text' })).toBe('plain text');
+    expect(
+      extractPromptText({
+        prompt: [
+          { type: 'text', text: 'line 1' },
+          { type: 'resource', resource: { uri: 'file:///a.txt', text: 'line 2' } },
+          { content: 'line 3' }
+        ]
+      })
+    ).toBe('line 1\nline 2\nline 3');
+    expect(extractPromptText({})).toBe('');
+  });
+
+  it('buildConfigOptions builds model and thinking_level select options with default', () => {
+    const opts = buildConfigOptions(['gemini-3.8-flash', 'gemini-4-hydrogen'], 'gemini-3.8-flash', undefined);
+    expect(opts).toHaveLength(2);
+    expect(opts[0]).toMatchObject({
+      id: 'model',
+      category: 'model',
+      type: 'select',
+      currentValue: 'gemini-3.8-flash'
+    });
+    expect(opts[1]).toMatchObject({
+      id: 'thinking_level',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: 'default'
+    });
+    expect(opts[1]?.options.map((o) => o.value)).toEqual([
+      'default',
+      'MINIMAL',
+      'LOW',
+      'MEDIUM',
+      'HIGH',
+      'XHIGH'
+    ]);
+  });
+});
+
+describe('AcpRouter', () => {
+  it('negotiates protocolVersion 2 only when clientInfo and protocolVersion=2 are sent, otherwise 1', async () => {
+    const { router, sent } = createHarness();
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: 2, clientInfo: { name: 'buzz-acp', version: '1.0' } }
+    });
+    expect(sent[0]).toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        protocolVersion: 2,
+        agentInfo: { name: 'gemini-agent-acp', version: '0.1.0' },
+        agentCapabilities: {
+          loadSession: false,
+          sessionCapabilities: { close: {}, delete: {} }
+        },
+        _meta: { steering: { supported: true } }
+      }
+    });
+
+    await router.handle({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: 2 } });
+    expect(sent[1]?.result?.protocolVersion).toBe(1);
+    await router.handle({ jsonrpc: '2.0', id: 3, method: 'initialize', params: { protocolVersion: 1 } });
+    expect(sent[2]?.result?.protocolVersion).toBe(1);
+  });
+
+  it('rejects non-empty mcpServers or invalid systemPrompt on session/new with -32602 and reads file lazily', async () => {
+    const { router, sent, readSystemPromptFile } = createHarness();
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'session/new',
+      params: { sessionId: 'bad-mcp', mcpServers: [{ name: 'ext' }] }
+    });
+    expect(sent[0]?.error?.code).toBe(-32602);
+
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'session/new',
+      params: { sessionId: 'bad-sp', systemPrompt: { mode: 'replace' } }
+    });
+    expect(sent[1]?.error?.code).toBe(-32602);
+
+    // Neither rejected call created a session: prompting them fails with -32602.
+    await router.handle({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId: 'bad-sp', prompt: 'hi' } });
+    expect(sent[2]?.error?.code).toBe(-32602);
+    expect(readSystemPromptFile).not.toHaveBeenCalled();
+
+    // String systemPrompt skips file read completely.
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'session/new',
+      params: { sessionId: 's-str', mcpServers: [], systemPrompt: 'COMBINED PROMPT' }
+    });
+    expect(sent[3]?.result?.sessionId).toBe('s-str');
+    expect(readSystemPromptFile).not.toHaveBeenCalled();
+
+    // Default / append reads file.
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'session/new',
+      params: { sessionId: 's-file', mcpServers: [] }
+    });
+    expect(sent[4]?.result?.sessionId).toBe('s-file');
+    expect(readSystemPromptFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles set_config_option, set_model, steering, cancel, close/delete, and runTurn errors', async () => {
+    let resolveTurn!: (r: { stopReason: AcpStopReason; usage: ReturnType<TurnUsage['toAcp']> }) => void;
+    let capturedSession!: SessionState;
+    const { router, sent } = createHarness({
+      runTurn: async (session) => {
+        capturedSession = session;
+        return new Promise((resolve) => {
+          resolveTurn = resolve;
+        });
+      }
+    });
+
+    await router.handle({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { sessionId: 's1', mcpServers: [] } });
+    expect(sent[0]?.result).toMatchObject({
+      sessionId: 's1',
+      models: {
+        currentModelId: 'gemini-3.8-flash',
+        availableModels: [
+          { modelId: 'gemini-3.8-flash', name: 'gemini-3.8-flash' },
+          { modelId: 'gemini-4-hydrogen', name: 'gemini-4-hydrogen' }
+        ]
+      }
+    });
+
+    // Valid & invalid config changes while idle
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'session/set_config_option',
+      params: { sessionId: 's1', configId: 'model', value: 'gemini-4-hydrogen' }
+    });
+    expect(sent[1]?.result?.configOptions).toBeDefined();
+
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'session/set_config_option',
+      params: { sessionId: 's1', configId: 'thinking_level', value: 'default' }
+    });
+    expect((sent[2]?.result?.configOptions as Array<{ currentValue: string }>)[1]?.currentValue).toBe('default');
+
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'session/set_config_option',
+      params: { sessionId: 's1', configId: 'thinking_level', value: 'BOGUS' }
+    });
+    expect(sent[3]?.error?.code).toBe(-32602);
+
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'session/set_model',
+      params: { sessionId: 's1', modelId: 'no-such-model' }
+    });
+    expect(sent[4]?.error?.code).toBe(-32602);
+
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'session/set_model',
+      params: { sessionId: 's1', modelId: 'gemini-3.8-flash' }
+    });
+    expect(sent[5]?.result).toEqual({});
+
+    // Idle steering returns promptRequired
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 7,
+      method: '_session/steering',
+      params: { sessionId: 's1', prompt: 'hello early' }
+    });
+    expect(sent[6]?.result).toEqual({ outcome: 'promptRequired', reason: 'noRunningTurn' });
+
+    // Start prompt (unawaited while testing mid-turn RPCs)
+    const promptPromise = router.handle({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'session/prompt',
+      params: { sessionId: 's1', prompt: 'run job' }
+    });
+    await Promise.resolve();
+    expect(capturedSession.thinkingLevel).toBeUndefined();
+    expect(capturedSession.model).toBe('gemini-3.8-flash');
+
+    // Config changes blocked (-32000) while prompt runs
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'session/set_config_option',
+      params: { sessionId: 's1', configId: 'model', value: 'gemini-4-hydrogen' }
+    });
+    expect(sent[7]?.error?.code).toBe(-32000);
+
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'session/set_model',
+      params: { sessionId: 's1', modelId: 'gemini-4-hydrogen' }
+    });
+    expect(sent[8]?.error?.code).toBe(-32000);
+
+    // Steering while running -> injected
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 11,
+      method: '_session/steering',
+      params: { sessionId: 's1', prompt: 'steer payload' }
+    });
+    expect(sent[9]?.result).toEqual({ outcome: 'injected' });
+    expect(capturedSession.pendingSteers[0]).toContain('steer payload');
+
+    // session/cancel signals without rolling back; steer afterward gets promptRequired
+    const rollbackSpy = vi.spyOn(capturedSession, 'rollback');
+    await router.handle({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's1' } });
+    expect(capturedSession.cancelRequested).toBe(true);
+    expect(capturedSession.abortController?.signal.aborted).toBe(true);
+    expect(rollbackSpy).not.toHaveBeenCalled();
+
+    await router.handle({
+      jsonrpc: '2.0',
+      id: 12,
+      method: '_session/steering',
+      params: { sessionId: 's1', prompt: 'late steer' }
+    });
+    expect(sent[10]?.result).toEqual({ outcome: 'promptRequired', reason: 'turnCancelled' });
+
+    resolveTurn({
+      stopReason: 'cancelled',
+      usage: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, cachedReadTokens: 0, totalTokens: 0 }
+    });
+    await promptPromise;
+    expect(sent[11]?.result).toMatchObject({ stopReason: 'cancelled', sessionId: 's1' });
+  });
+
+  it('maps runTurn { error } to -32000 gemini: <reason> and session/close cancels a running turn', async () => {
+    const abortSignals: AbortSignal[] = [];
+    const { router, sent } = createHarness({
+      runTurn: async (session) => {
+        if (session.abortController) {
+          abortSignals.push(session.abortController.signal);
+        }
+        if (session.id === 's-err') {
+          return { error: 'GEMINI_API_KEY is not set' };
+        }
+        return await new Promise((resolve) => {
+          session.abortController?.signal.addEventListener('abort', () => {
+            resolve({
+              stopReason: 'cancelled',
+              usage: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, cachedReadTokens: 0, totalTokens: 0 }
+            });
+          });
+        });
+      }
+    });
+
+    await router.handle({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { sessionId: 's-err', mcpServers: [] } });
+    await router.handle({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 's-err', prompt: 'hi' } });
+    expect(sent[1]?.error).toEqual({ code: -32000, message: 'gemini: GEMINI_API_KEY is not set' });
+
+    await router.handle({ jsonrpc: '2.0', id: 3, method: 'session/new', params: { sessionId: 's-close', mcpServers: [] } });
+    const p = router.handle({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'session/prompt',
+      params: { sessionId: 's-close', prompt: 'hold' }
+    });
+    await Promise.resolve();
+    await router.handle({ jsonrpc: '2.0', id: 5, method: 'session/close', params: { sessionId: 's-close' } });
+    expect(abortSignals[1]?.aborted).toBe(true);
+    await router.idle();
+    await p;
+  });
+});
