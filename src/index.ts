@@ -75,7 +75,7 @@ console.error = (...args: unknown[]) => {
 const {
   key: geminiApiKey,
   secrets: registeredSecrets,
-  warnings: secretFileWarnings
+  warnings: keyFileReadWarnings
 } = resolveApiKey(process.env);
 for (const secret of registeredSecrets) {
   registerSecret(secret);
@@ -105,7 +105,7 @@ const lookupTools = resolveLookupTools(process.env);
 const traceRes = resolveTraceSettings(process.env);
 
 for (const warning of [
-  ...secretFileWarnings,
+  ...keyFileReadWarnings,
   ...baseUrlRes.warnings,
   ...apiVersionRes.warnings,
   ...modelRes.warnings,
@@ -274,7 +274,7 @@ rl.on('line', (line: string) => {
       .handle(rpc)
       .catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
-        console.error(`Unhandled ACP router error: ${msg}`);
+        console.error(redactSecrets(`Unhandled ACP router error: ${msg}`));
       })
       .finally(() => {
         inFlightHandlers.delete(p);
@@ -282,7 +282,7 @@ rl.on('line', (line: string) => {
     inFlightHandlers.add(p);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`Invalid JSON-RPC frame: ${msg}`);
+    console.error(redactSecrets(`Invalid JSON-RPC frame: ${msg}`));
   }
 });
 

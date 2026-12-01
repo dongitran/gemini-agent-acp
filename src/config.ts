@@ -44,10 +44,13 @@ export interface ApiKeyResolution {
 }
 
 function extractReadErrorCode(err: unknown): string {
-  if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string') {
-    return (err as { code: string }).code;
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(code)) {
+      return code;
+    }
   }
-  return err instanceof Error ? err.name : 'read_error';
+  return err instanceof Error && err.name ? err.name : 'read_error';
 }
 
 /**

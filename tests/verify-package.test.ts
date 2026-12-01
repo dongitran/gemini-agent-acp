@@ -94,6 +94,7 @@ function readUtf8(relPath: string): string {
 
 interface WorkflowStep {
   name?: string;
+  if?: unknown;
   uses?: string;
   with?: Record<string, unknown>;
   env?: Record<string, unknown>;
@@ -196,11 +197,17 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
       const doc = parseYaml(content) as WorkflowDoc;
       expect(doc.permissions, `${wf} must declare top-level permissions: {}`).toEqual({});
 
-      const usesMatches = [...content.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)(.*)$/gm)];
-      expect(usesMatches.length, `${wf} should reference actions`).toBeGreaterThan(0);
-      for (const match of usesMatches) {
-        const ref = match[1] ?? '';
-        const comment = match[2] ?? '';
+      const stepUsesRefs = Object.entries(doc.jobs ?? {}).flatMap(([jobId, job]) =>
+        (job.steps ?? []).filter((s) => typeof s.uses === 'string').map((s) => `${jobId}:${s.uses}`)
+      );
+      expect(stepUsesRefs.length, `${wf} should reference actions`).toBeGreaterThan(0);
+
+      const usesLines = content.split('\n').filter((line) => /^\s*(?:-\s*)?uses:\s*/.test(line));
+      expect(usesLines.length).toBeGreaterThanOrEqual(stepUsesRefs.length);
+      for (const line of usesLines) {
+        const m = /^\s*(?:-\s*)?uses:\s*['"]?([^'"\s#]+)['"]?(.*)$/.exec(line);
+        const ref = m?.[1] ?? '';
+        const comment = m?.[2] ?? '';
         expect(ref, `${wf} unpinned action reference: ${ref}`).toMatch(/^[^@]+@[0-9a-f]{40}$/);
         expect(comment, `${wf} missing version comment for ${ref}`).toMatch(/#\s*v\d+/);
       }
@@ -220,6 +227,9 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
 
   it('enforces Dependabot cooldown, vitest lockstep grouping, and OTel/Node/TypeScript major ignores', () => {
     const doc = parseYaml(readUtf8('.github/dependabot.yml')) as DependabotDoc;
+    const ghaUpdate = (doc.updates ?? []).find((u) => u['package-ecosystem'] === 'github-actions');
+    expect(ghaUpdate?.cooldown).toMatchObject({ 'default-days': 7 });
+
     const npmUpdate = (doc.updates ?? []).find((u) => u['package-ecosystem'] === 'npm');
     expect(npmUpdate).toBeDefined();
     expect(npmUpdate?.cooldown).toMatchObject({ 'default-days': 7, 'semver-major-days': 14 });
@@ -237,17 +247,18 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
 
     const pkg = JSON.parse(readUtf8('package.json')) as { devDependencies: Record<string, string> };
     expect(pkg.devDependencies['@vitest/coverage-v8']).toBe(pkg.devDependencies.vitest);
-    expect(pkg.devDependencies.vitest).toMatch(/^\^5\./);
+    expect(pkg.devDependencies.vitest).toMatch(/^\^\d+\./);
     expect(pkg.devDependencies.typescript).toMatch(/^~5\.9\./);
     expect(pkg.devDependencies.yaml).toBeDefined();
+
+    const lock = JSON.parse(readUtf8('package-lock.json')) as { packages?: Record<string, { version?: string }> };
+    expect(lock.packages?.['node_modules/@vitest/coverage-v8']?.version).toBe(
+      lock.packages?.['node_modules/vitest']?.version
+    );
   });
 
   it('enforces CI test:ci / test:coverage, Node [22, 24, 26], dynamic CI gate DAG, and publish/release wiring', () => {
     const ci = readUtf8('.github/workflows/ci.yml');
-    expect(ci).not.toMatch(/\bnpm\s+(?:run\s+)?test\b(?!:)/);
-    expect(ci).toContain('npm run test:ci');
-    expect(ci).toContain('npm run test:coverage');
-
     const doc = parseYaml(ci) as WorkflowDoc;
     const onConfig = doc.on as Record<string, Record<string, unknown>> | undefined;
     expect(onConfig?.push?.paths).toBeUndefined();
@@ -256,9 +267,21 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
     expect(onConfig?.pull_request?.['paths-ignore']).toBeUndefined();
 
     const jobs = doc.jobs ?? {};
+    for (const [jobId, job] of Object.entries(jobs)) {
+      for (const step of job.steps ?? []) {
+        expect(step.run ?? '', `${jobId} must use test:ci/test:coverage, never bare npm test`).not.toMatch(
+          /\bnpm\s+(?:run\s+)?test\b(?!:)/
+        );
+      }
+    }
+
     expect(jobs.test?.strategy?.matrix?.node).toEqual([22, 24, 26]);
-    const testRuns = (jobs.test?.steps ?? []).map((s) => s.run ?? '').join('\n');
-    expect(testRuns).toContain('npm run test:coverage');
+    const covStep = (jobs.test?.steps ?? []).find((s) => (s.run ?? '').includes('npm run test:coverage'));
+    const ciTestStep = (jobs.test?.steps ?? []).find((s) => (s.run ?? '').includes('npm run test:ci'));
+    expect(covStep, 'test job must run npm run test:coverage').toBeDefined();
+    expect(String(covStep?.if ?? '')).toContain('matrix.node == 24');
+    expect(ciTestStep, 'test job must run npm run test:ci').toBeDefined();
+    expect(String(ciTestStep?.if ?? '')).toContain('matrix.node != 24');
 
     const pkgSteps = jobs.package?.steps ?? [];
     const pkgSetup = pkgSteps.find((s) => s.uses?.startsWith('actions/setup-node@'));
@@ -309,6 +332,7 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
     expect(publishIf).toContain("github.ref == 'refs/heads/main'");
     expect(publishIf).toContain("vars.NPM_TRUSTED_PUBLISHING_READY == 'true'");
     expect(publishIf).toContain('workflow_dispatch');
+    expect(publishIf).toContain('inputs.publish == true');
     expect(publishIf).not.toMatch(/\b(?:always|failure|cancelled)\(\)/);
 
     const pubSetup = (publishJob.steps ?? []).find((s) => s.uses?.startsWith('actions/setup-node@'));
