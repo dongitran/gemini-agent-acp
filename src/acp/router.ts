@@ -376,8 +376,10 @@ export class AcpRouter {
     if (configId === 'thinking_level') {
       if (value === 'default') {
         session.thinkingLevel = undefined;
+        session.thinkingLevelOverridden = true;
       } else if (typeof value === 'string' && VALID_THINKING_VALUES.has(value as ThinkingLevel)) {
         session.thinkingLevel = value as ThinkingLevel;
+        session.thinkingLevelOverridden = true;
       } else {
         this.sendError(id, -32602, `Unknown thinking_level value: ${String(value)}`);
         return;

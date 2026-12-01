@@ -23,6 +23,7 @@ export class SessionState {
   public readonly id: string;
   public model: string;
   public thinkingLevel?: ThinkingLevel;
+  public thinkingLevelOverridden = false;
   public systemInstruction: string | null;
   public contents: GeminiContent[] = [];
   public currentPromptIndex = 0;
