@@ -12,7 +12,7 @@
  *   MOCK_MCP_LIST_LOG=<file>
  *   MOCK_MCP_CLIENT_LOG=<file>
  */
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -77,6 +77,9 @@ function hold(ms, signal) {
 const server = new Server({ name: 'mock-meeting-mcp', version: '1.0.0' }, { capabilities: { tools: {} } });
 
 server.oninitialized = () => {
+  if (process.env.MOCK_MCP_ENV_LOG) {
+    writeFileSync(process.env.MOCK_MCP_ENV_LOG, JSON.stringify(Object.keys(process.env).sort()));
+  }
   if (process.env.MOCK_MCP_CLIENT_LOG) {
     const client = server.getClientVersion();
     appendFileSync(process.env.MOCK_MCP_CLIENT_LOG, `${client?.name} ${client?.version}\n`);

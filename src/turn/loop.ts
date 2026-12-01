@@ -260,6 +260,9 @@ export async function runTurn(
   try {
     throwIfCancelled(ctx);
     ctx.tools = await deps.mcp.getDeclarations(signal);
+    if (deps.mcp.droppedCount > 0) {
+      turnSpan?.recordToolsDropped?.(deps.mcp.droppedCount);
+    }
     throwIfCancelled(ctx);
 
     while (iteration < deps.config.maxIterations) {

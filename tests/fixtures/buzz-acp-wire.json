@@ -1,0 +1,73 @@
+{
+  "initialize": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+      "protocolVersion": 2,
+      "clientCapabilities": {
+        "fs": { "readTextFile": true, "writeTextFile": true },
+        "terminal": true
+      },
+      "clientInfo": {
+        "name": "buzz-acp",
+        "version": "0.1.0"
+      }
+    }
+  },
+  "sessionNew": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "session/new",
+    "params": {
+      "cwd": "/tmp",
+      "mcpServers": [],
+      "systemPrompt": "[Base]\nYou run inside Buzz.\n\n[System]\nPERSONA_UNIQUE_ELIO_MARKER\n\n[Team Instructions]\nAnswer succinctly.",
+      "_meta": {
+        "sessionTitle": "eval-canary"
+      }
+    }
+  },
+  "sessionPrompt": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "session/prompt",
+    "params": {
+      "sessionId": "__SESSION_ID__",
+      "prompt": [
+        {
+          "type": "text",
+          "text": "[Context]\nScope: channel\nChannel: eval-canary (#9c226580-3ba8-49cf-b5fe-25e9efaf838e)"
+        },
+        {
+          "type": "text",
+          "text": "[Buzz event: @mention]\nEvent ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nKind: 9\nFrom: Elio (npub: npub1test, hex: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)\nContent: @Twin summarize status"
+        }
+      ]
+    }
+  },
+  "steering": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "method": "_session/steering",
+    "params": {
+      "sessionId": "__SESSION_ID__",
+      "prompt": [
+        {
+          "type": "text",
+          "text": "Also check the build logs."
+        }
+      ]
+    }
+  },
+  "cancel": {
+    "jsonrpc": "2.0",
+    "method": "session/cancel",
+    "params": {
+      "sessionId": "__SESSION_ID__"
+    }
+  },
+  "acceptedStopReasons": ["end_turn", "max_turn_requests", "max_tokens", "refusal", "cancelled"],
+  "acceptedSteerOutcomes": ["injected", "promptRequired"],
+  "requiredUsageFields": ["inputTokens", "outputTokens", "cachedReadTokens"]
+}

@@ -377,6 +377,12 @@ export class McpClient {
   private initPromise: Promise<void> | null = null;
   private lastValidatedKey: string | null = null;
   private validatedDeclarations: GeminiFunctionDeclaration[] | null = null;
+  private lastDroppedCount = 0;
+
+  /** Number of tool declarations dropped by schema validation on the current tools/list snapshot. */
+  get droppedCount(): number {
+    return this.lastDroppedCount;
+  }
 
   constructor(
     mcpCommand: string = process.env.ACP_MCP_COMMAND ?? process.env.BUZZ_ACP_MCP_COMMAND ?? 'buzz-dev-mcp',
@@ -498,12 +504,14 @@ export class McpClient {
         this.cachedTools = result.kept;
         this.validatedDeclarations = result.kept;
         this.lastValidatedKey = toolsKey;
+        this.lastDroppedCount = result.dropped.length;
         return this.cachedTools;
       }
 
       this.cachedTools = normalized;
       this.validatedDeclarations = normalized;
       this.lastValidatedKey = toolsKey;
+      this.lastDroppedCount = 0;
       return this.cachedTools;
     } catch (err: unknown) {
       if (request.signal.aborted) {
