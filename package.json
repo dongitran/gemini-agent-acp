@@ -1,6 +1,6 @@
 {
   "name": "gemini-agent-acp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Agent Client Protocol (ACP) adapter for Google Gemini Developer API (v1beta) with Model Context Protocol (MCP) tool execution",
   "type": "module",
   "main": "dist/index.js",
