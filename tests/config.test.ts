@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -98,6 +98,18 @@ describe('API key & secret purge', () => {
     expect(resolveApiKey(env, '/nonexistent').secrets.sort()).toEqual(['g', 'x', 'y']);
     purgeGeminiSecrets(env);
     expect(env).toEqual({ GEMINI_MODEL: 'gemini-4-hydrogen', PATH: '/usr/bin' });
+  });
+
+  it('emits only a bounded error code when secretsPath cannot be read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gemini-acp-secret-dir-'));
+    tempDirs.push(dir);
+    const unreadable = join(dir, 'subdir');
+    mkdirSync(unreadable);
+
+    const res = resolveApiKey({}, unreadable);
+    expect(res.key).toBeNull();
+    expect(res.source).toBeNull();
+    expect(res.warnings).toEqual([`Could not read ${unreadable} (EISDIR)`]);
   });
 
   it('preserves exactly the documented GEMINI_* configuration names', () => {

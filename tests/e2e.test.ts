@@ -282,6 +282,23 @@ describe('gemini-agent-acp binary end-to-end', () => {
     expect(runSigAfterEof.messages.find((m) => m.id === 2)?.result).toMatchObject({ stopReason: 'cancelled' });
   }, 25_000);
 
+  it('redacts accidental API keys echoed inside startup config warnings on stderr', async () => {
+    const run = await runSpawnedAdapter({
+      env: {
+        GEMINI_API_KEY: E2E_API_KEY,
+        GEMINI_MODEL: `models/${E2E_API_KEY}`
+      },
+      reply: (res) => sse(res, textChunks('ok')),
+      run: async ({ send, stdout }) => {
+        send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 2, clientInfo: { name: 'test', version: '1.0' } } });
+        await waitFor(() => stdout().includes('"id":1'), 5000, 'initialize');
+      }
+    });
+    expect(run.exitCode).toBe(0);
+    expect(run.stderr).toContain('[REDACTED]');
+    expect(run.stderr).not.toContain(E2E_API_KEY);
+  }, 15_000);
+
   it('handles reply nudge and slow first event gracefully', async () => {
     let release!: () => void;
     const held = new Promise<void>((r) => {

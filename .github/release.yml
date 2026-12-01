@@ -1,0 +1,19 @@
+changelog:
+  exclude:
+    labels:
+      - dependencies
+    authors:
+      - dependabot[bot]
+  categories:
+    - title: Features
+      labels:
+        - enhancement
+        - feat
+    - title: Fixes & Security
+      labels:
+        - bug
+        - fix
+        - security
+    - title: Maintenance
+      labels:
+        - '*'

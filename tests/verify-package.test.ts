@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 // @ts-expect-error scripts/verify-package.mjs is plain JS
 import { ALLOWED_PATHS, LIMITS, REQUIRED_PATHS, findPackProblems } from '../scripts/verify-package.mjs';
 
@@ -91,35 +92,66 @@ function readUtf8(relPath: string): string {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 }
 
-function splitTopLevelJobs(ciYml: string): Record<string, string> {
-  const jobsIdx = ciYml.search(/^jobs:\s*$/m);
-  if (jobsIdx === -1) {
-    return {};
-  }
-  const rest = ciYml.slice(jobsIdx).split('\n').slice(1);
-  const blocks: Record<string, string> = {};
-  let currentId: string | null = null;
-  let currentLines: string[] = [];
-  for (const line of rest) {
-    const m = /^  ([a-zA-Z0-9_-]+):\s*(?:#.*)?$/.exec(line);
-    if (m && m[1]) {
-      if (currentId) {
-        blocks[currentId] = currentLines.join('\n');
+interface WorkflowStep {
+  name?: string;
+  uses?: string;
+  with?: Record<string, unknown>;
+  env?: Record<string, unknown>;
+  run?: string;
+}
+
+interface WorkflowJob {
+  name?: string;
+  if?: unknown;
+  needs?: string | string[];
+  'timeout-minutes'?: number;
+  permissions?: Record<string, string>;
+  strategy?: { matrix?: { node?: number[]; language?: string[] } };
+  concurrency?: { 'cancel-in-progress'?: unknown };
+  steps?: WorkflowStep[];
+}
+
+interface WorkflowDoc {
+  on?: Record<string, unknown>;
+  permissions?: Record<string, string>;
+  concurrency?: { 'cancel-in-progress'?: unknown };
+  jobs?: Record<string, WorkflowJob>;
+}
+
+interface DependabotDoc {
+  updates?: Array<{
+    'package-ecosystem'?: string;
+    cooldown?: { 'default-days'?: number; 'semver-major-days'?: number };
+    groups?: Record<string, { patterns?: string[]; 'dependency-type'?: string; 'update-types'?: string[] }>;
+    ignore?: Array<{ 'dependency-name'?: string; 'update-types'?: string[] }>;
+  }>;
+}
+
+function listWorkflowFiles(): string[] {
+  return fs
+    .readdirSync(path.join(ROOT, '.github/workflows'))
+    .filter((file) => file.endsWith('.yml') || file.endsWith('.yaml'))
+    .sort();
+}
+
+const needsOf = (job: WorkflowJob): string[] => [job.needs ?? []].flat();
+
+function jobsAfter(jobs: Record<string, WorkflowJob>, id: string): Set<string> {
+  const after = new Set<string>();
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [jobId, job] of Object.entries(jobs)) {
+      if (!after.has(jobId) && needsOf(job).some((need) => need === id || after.has(need))) {
+        after.add(jobId);
+        grew = true;
       }
-      currentId = m[1];
-      currentLines = [line];
-    } else if (currentId) {
-      currentLines.push(line);
     }
   }
-  if (currentId) {
-    blocks[currentId] = currentLines.join('\n');
-  }
-  return blocks;
+  return after;
 }
 
 describe('repository governance, CI workflows & action SHA pinning', () => {
-  const WORKFLOWS = ['ci.yml', 'audit.yml', 'codeql.yml', 'dependency-review.yml', 'zizmor.yml'];
+  const EXPECTED_WORKFLOWS = ['audit.yml', 'ci.yml', 'codeql.yml', 'dependency-review.yml', 'zizmor.yml'];
 
   it('ships all required governance docs, templates, dependabot, and workflow files', () => {
     const requiredRepoFiles = [
@@ -131,7 +163,8 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
       '.github/ISSUE_TEMPLATE/bug_report.yml',
       '.github/ISSUE_TEMPLATE/feature_request.yml',
       '.github/ISSUE_TEMPLATE/config.yml',
-      ...WORKFLOWS.map((wf) => `.github/workflows/${wf}`)
+      '.github/release.yml',
+      ...EXPECTED_WORKFLOWS.map((wf) => `.github/workflows/${wf}`)
     ];
     for (const rel of requiredRepoFiles) {
       expect(fs.existsSync(path.join(ROOT, rel)), `missing ${rel}`).toBe(true);
@@ -149,84 +182,146 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
     const contributing = readUtf8('CONTRIBUTING.md');
     expect(contributing).toMatch(/Node(?:\.js)?\s*`?>=\s*22/i);
     expect(contributing).toContain('Co-Authored-By');
-
-    const dependabot = readUtf8('.github/dependabot.yml');
-    expect(dependabot).toContain('@opentelemetry/*');
-    expect(dependabot).toContain('semver-minor');
-    expect(dependabot).toContain('semver-major');
-    expect(dependabot).toContain('dev-tooling');
+    expect(contributing).toContain('ruleset');
+    expect(contributing).toContain('CI gate');
+    expect(contributing).toContain('npm run build');
   });
 
-  it('pins every GitHub Action in every workflow to a 40-hex commit SHA with zero unpinned tags', () => {
-    for (const wf of WORKFLOWS) {
+  it('pins every GitHub Action in every workflow to a 40-hex commit SHA with version comments and least privilege', () => {
+    const workflowFiles = listWorkflowFiles();
+    expect(workflowFiles.length).toBeGreaterThanOrEqual(EXPECTED_WORKFLOWS.length);
+
+    for (const wf of workflowFiles) {
       const content = readUtf8(`.github/workflows/${wf}`);
-      const usesMatches = [...content.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm)];
+      const doc = parseYaml(content) as WorkflowDoc;
+      expect(doc.permissions, `${wf} must declare top-level permissions: {}`).toEqual({});
+
+      const usesMatches = [...content.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)(.*)$/gm)];
       expect(usesMatches.length, `${wf} should reference actions`).toBeGreaterThan(0);
       for (const match of usesMatches) {
         const ref = match[1] ?? '';
+        const comment = match[2] ?? '';
         expect(ref, `${wf} unpinned action reference: ${ref}`).toMatch(/^[^@]+@[0-9a-f]{40}$/);
+        expect(comment, `${wf} missing version comment for ${ref}`).toMatch(/#\s*v\d+/);
+      }
+
+      for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
+        expect(job['timeout-minutes'], `${wf}:${jobId} needs timeout-minutes`).toBeGreaterThan(0);
+        for (const step of job.steps ?? []) {
+          if (step.uses?.startsWith('actions/checkout@')) {
+            expect(step.with?.['persist-credentials'], `${wf}:${jobId} checkout must set persist-credentials: false`).toBe(
+              false
+            );
+          }
+        }
       }
     }
   });
 
-  it('enforces CI test:ci / test:coverage, Node [22, 24, 26], package audit, CI gate, and publish/release wiring', () => {
+  it('enforces Dependabot cooldown, vitest lockstep grouping, and OTel/Node/TypeScript major ignores', () => {
+    const doc = parseYaml(readUtf8('.github/dependabot.yml')) as DependabotDoc;
+    const npmUpdate = (doc.updates ?? []).find((u) => u['package-ecosystem'] === 'npm');
+    expect(npmUpdate).toBeDefined();
+    expect(npmUpdate?.cooldown).toMatchObject({ 'default-days': 7, 'semver-major-days': 14 });
+
+    const groups = npmUpdate?.groups ?? {};
+    expect(Object.keys(groups)).toEqual(['opentelemetry', 'vitest', 'dev-tooling']);
+    expect(groups.opentelemetry).toEqual({ patterns: ['@opentelemetry/*'], 'update-types': ['patch'] });
+    expect(groups.vitest).toEqual({ patterns: ['vitest', '@vitest/*'], 'update-types': ['major', 'minor', 'patch'] });
+    expect(groups['dev-tooling']).toEqual({ 'dependency-type': 'development', 'update-types': ['minor', 'patch'] });
+
+    const ignoredByDep = new Map((npmUpdate?.ignore ?? []).map((entry) => [entry['dependency-name'] ?? '', entry['update-types'] ?? []]));
+    expect(ignoredByDep.get('@types/node')).toEqual(['version-update:semver-major']);
+    expect(ignoredByDep.get('@opentelemetry/*')).toEqual(['version-update:semver-minor', 'version-update:semver-major']);
+    expect(ignoredByDep.get('typescript')).toEqual(['version-update:semver-major']);
+
+    const pkg = JSON.parse(readUtf8('package.json')) as { devDependencies: Record<string, string> };
+    expect(pkg.devDependencies['@vitest/coverage-v8']).toBe(pkg.devDependencies.vitest);
+    expect(pkg.devDependencies.vitest).toMatch(/^\^5\./);
+    expect(pkg.devDependencies.typescript).toMatch(/^~5\.9\./);
+    expect(pkg.devDependencies.yaml).toBeDefined();
+  });
+
+  it('enforces CI test:ci / test:coverage, Node [22, 24, 26], dynamic CI gate DAG, and publish/release wiring', () => {
     const ci = readUtf8('.github/workflows/ci.yml');
-    expect(ci).not.toMatch(/\bnpm\s+test\b/);
+    expect(ci).not.toMatch(/\bnpm\s+(?:run\s+)?test\b(?!:)/);
     expect(ci).toContain('npm run test:ci');
     expect(ci).toContain('npm run test:coverage');
 
-    const jobs = splitTopLevelJobs(ci);
-    expect(Object.keys(jobs)).toEqual(['lint', 'test', 'package', 'gate', 'publish', 'release']);
+    const doc = parseYaml(ci) as WorkflowDoc;
+    const onConfig = doc.on as Record<string, Record<string, unknown>> | undefined;
+    expect(onConfig?.push?.paths).toBeUndefined();
+    expect(onConfig?.push?.['paths-ignore']).toBeUndefined();
+    expect(onConfig?.pull_request?.paths).toBeUndefined();
+    expect(onConfig?.pull_request?.['paths-ignore']).toBeUndefined();
 
-    expect(jobs.test).toMatch(/node:\s*\[22,\s*24,\s*26\]/);
-    expect(jobs.test).toContain('matrix.node == 24');
-    expect(jobs.package).toContain('package-manager-cache: false');
-    expect(jobs.package).toContain('npm audit signatures');
-    expect(jobs.package).toContain('--out-dir');
+    const jobs = doc.jobs ?? {};
+    expect(jobs.test?.strategy?.matrix?.node).toEqual([22, 24, 26]);
+    const testRuns = (jobs.test?.steps ?? []).map((s) => s.run ?? '').join('\n');
+    expect(testRuns).toContain('npm run test:coverage');
 
-    expect(jobs.gate).toMatch(/name:\s*CI gate/);
-    expect(jobs.gate).toMatch(/if:\s*(?:\$\{\{\s*)?always\(\)/);
-    expect(jobs.gate).toContain('lint');
-    expect(jobs.gate).toContain('test');
-    expect(jobs.gate).toContain('package');
-    expect(jobs.gate).toContain('needs.*.result');
+    const pkgSteps = jobs.package?.steps ?? [];
+    const pkgSetup = pkgSteps.find((s) => s.uses?.startsWith('actions/setup-node@'));
+    expect(pkgSetup?.with?.['package-manager-cache']).toBe(false);
+    expect(pkgSteps.some((s) => (s.run ?? '').includes('npm audit signatures'))).toBe(true);
+    expect(pkgSteps.some((s) => (s.run ?? '').includes('--out-dir'))).toBe(true);
 
-    // Execute the CI gate shell script directly against success/failure/cancelled/skipped inputs.
-    const envLine = /RESULTS:\s*(\S[^\n]*)/.exec(jobs.gate ?? '')?.[1] ?? '';
-    expect(envLine).toContain('needs.*.result');
-    const sep = /join\(\s*needs\.\*\.result\s*,\s*'([^']*)'\s*\)/.exec(envLine)?.[1] ?? ' ';
-    const runMatch = /\n\s*run:\s*\|\n([\s\S]+)$/.exec(jobs.gate ?? '');
-    expect(runMatch).not.toBeNull();
-    const rawLines = (runMatch?.[1] ?? '').split('\n');
-    const indent = rawLines[0]?.match(/^(\s*)/)?.[1]?.length ?? 0;
-    const gateScript = rawLines.map((l) => l.slice(indent)).join('\n');
+    // Dynamically find CI gate and confirm zero non-downstream jobs escape it.
+    const gateEntry = Object.entries(jobs).find(([, job]) => job.name === 'CI gate');
+    expect(gateEntry).toBeDefined();
+    const [gateId, gateJob] = gateEntry!;
+    expect(String(gateJob.if ?? '')).toMatch(/^\$\{\{\s*always\(\)\s*\}\}$|^always\(\)$/);
 
-    const runGate = (results: string[]): boolean => {
-      const res = spawnSync('bash', ['-e', '-c', gateScript], {
-        env: { ...process.env, RESULTS: results.join(sep) },
-        encoding: 'utf8'
+    const afterGate = jobsAfter(jobs, gateId);
+    const unguarded = Object.keys(jobs).filter(
+      (other) => other !== gateId && !afterGate.has(other) && !needsOf(gateJob).includes(other)
+    );
+    expect(unguarded, 'CI gate must wait for every upstream job').toEqual([]);
+
+    // Execute the CI gate shell step directly against success/failure/cancelled/skipped inputs.
+    const gateSteps = (gateJob.steps ?? []).filter((s) => typeof s.run === 'string');
+    const resultsEnv = gateSteps.flatMap((s) => Object.values(s.env ?? {}).map(String)).find((v) => /needs\.\*\.result/.test(v));
+    expect(resultsEnv).toBeDefined();
+    const sep = /join\(\s*needs\.\*\.result\s*,\s*'([^']*)'\s*\)/.exec(resultsEnv ?? '')?.[1] ?? ',';
+    const runGate = (results: string[]): boolean =>
+      gateSteps.every((step) => {
+        const env: NodeJS.ProcessEnv = { ...process.env };
+        for (const [k, v] of Object.entries(step.env ?? {})) {
+          env[k] = /needs\.\*\.result/.test(String(v)) ? results.join(sep) : String(v);
+        }
+        const res = spawnSync('bash', ['-e', '-c', step.run ?? ''], { env, encoding: 'utf8' });
+        return res.status === 0;
       });
-      return res.status === 0;
-    };
     expect(runGate(['success', 'success', 'success'])).toBe(true);
     for (const bad of ['failure', 'cancelled', 'skipped']) {
       expect(runGate(['success', bad, 'success'])).toBe(false);
     }
 
-    expect(jobs.publish).toMatch(/needs:\s*\[gate,\s*package\]/);
-    expect(jobs.publish).toContain("vars.NPM_TRUSTED_PUBLISHING_READY == 'true'");
-    expect(jobs.publish).toContain('workflow_dispatch');
-    expect(jobs.publish).toContain('package-manager-cache: false');
-    expect(jobs.publish).toContain('npm audit signatures');
-    expect(jobs.publish).toContain('npm publish');
-    expect(jobs.publish).toContain('"${PWD}"/dist-pack/*.tgz');
-    expect(jobs.publish).toContain('--ignore-scripts');
-    expect(jobs.publish).toContain('--provenance');
-    expect(jobs.publish).toMatch(/sha512sum|shasum -a 512|sha512/);
-    expect(jobs.publish).not.toMatch(/\b(?:always|failure|cancelled)\(\)/);
+    const publishEntry = Object.entries(jobs).find(([, job]) =>
+      (job.steps ?? []).some((s) => /\bnpm publish\b/.test(s.run ?? ''))
+    );
+    expect(publishEntry).toBeDefined();
+    const [publishId, publishJob] = publishEntry!;
+    expect(afterGate.has(publishId)).toBe(true);
+    expect(needsOf(publishJob)).toContain('package');
+    expect(publishJob.concurrency?.['cancel-in-progress']).toBe(false);
+    const publishIf = String(publishJob.if ?? '');
+    expect(publishIf).toContain("github.ref == 'refs/heads/main'");
+    expect(publishIf).toContain("vars.NPM_TRUSTED_PUBLISHING_READY == 'true'");
+    expect(publishIf).toContain('workflow_dispatch');
+    expect(publishIf).not.toMatch(/\b(?:always|failure|cancelled)\(\)/);
 
-    expect(jobs.release).toContain('needs: publish');
-    expect(jobs.release).toContain("needs.publish.outputs.published == 'true'");
+    const pubSetup = (publishJob.steps ?? []).find((s) => s.uses?.startsWith('actions/setup-node@'));
+    expect(pubSetup?.with?.['package-manager-cache']).toBe(false);
+    const pubRuns = (publishJob.steps ?? []).map((s) => s.run ?? '').join('\n');
+    expect(pubRuns).toContain('npm audit signatures');
+    expect(pubRuns).toContain('"${PWD}"/dist-pack/*.tgz');
+    expect(pubRuns).toContain('--ignore-scripts');
+    expect(pubRuns).toContain('--provenance');
+    expect(pubRuns).toMatch(/sha512sum|shasum -a 512/);
+
+    expect(needsOf(jobs.release ?? {})).toContain(publishId);
+    expect(String(jobs.release?.if ?? '')).toContain(`needs.${publishId}.outputs.published == 'true'`);
   });
 
   it('enforces audit.yml omit=dev audit and signatures', () => {

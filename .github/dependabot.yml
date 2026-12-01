@@ -1,3 +1,4 @@
+# Dependabot version updates. Security updates open immediately without cooldown and are not governed by these groups.
 version: 2
 
 updates:
@@ -29,11 +30,21 @@ updates:
     commit-message:
       prefix: chore(deps)
       prefix-development: chore(deps-dev)
+    # Order matters: Dependabot assigns each update to the first matching group.
     groups:
       opentelemetry:
         patterns:
           - '@opentelemetry/*'
         update-types:
+          - patch
+      # vitest and @vitest/coverage-v8 pin exact matching peer versions and must bump together across majors.
+      vitest:
+        patterns:
+          - 'vitest'
+          - '@vitest/*'
+        update-types:
+          - major
+          - minor
           - patch
       dev-tooling:
         dependency-type: development
@@ -41,6 +52,7 @@ updates:
           - minor
           - patch
     ignore:
+      # Follow the oldest Node version supported by engines.node (>=22).
       - dependency-name: '@types/node'
         update-types:
           - version-update:semver-major
@@ -48,4 +60,8 @@ updates:
       - dependency-name: '@opentelemetry/*'
         update-types:
           - version-update:semver-minor
+          - version-update:semver-major
+      # Hold TypeScript on 5.9.x until @typescript-eslint/* drops its <6.1.0 peer cap and tsconfig opts into explicit types for TS 6+.
+      - dependency-name: 'typescript'
+        update-types:
           - version-update:semver-major

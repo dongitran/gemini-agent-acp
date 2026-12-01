@@ -72,8 +72,12 @@ console.error = (...args: unknown[]) => {
 };
 
 // 3. Load and register secrets before purging env or initializing exporters/subprocesses.
-const apiKeyRes = resolveApiKey(process.env);
-for (const secret of apiKeyRes.secrets) {
+const {
+  key: geminiApiKey,
+  secrets: registeredSecrets,
+  warnings: secretFileWarnings
+} = resolveApiKey(process.env);
+for (const secret of registeredSecrets) {
   registerSecret(secret);
 }
 purgeGeminiSecrets(process.env);
@@ -101,7 +105,7 @@ const lookupTools = resolveLookupTools(process.env);
 const traceRes = resolveTraceSettings(process.env);
 
 for (const warning of [
-  ...apiKeyRes.warnings,
+  ...secretFileWarnings,
   ...baseUrlRes.warnings,
   ...apiVersionRes.warnings,
   ...modelRes.warnings,
@@ -120,19 +124,19 @@ for (const warning of [
   ...historyRes.warnings,
   ...mcpConfigRes.warnings
 ]) {
-  console.warn(warning);
+  console.warn(redactSecrets(warning));
 }
 
-if (!apiKeyRes.key) {
+if (!geminiApiKey) {
   console.warn('GEMINI_API_KEY is not set. Model calls will refuse until GEMINI_API_KEY or GOOGLE_API_KEY is provided.');
 }
 if (baseUrlRes.baseUrl === null) {
-  console.error(`${baseUrlRes.error} Model calls will refuse until GEMINI_BASE_URL is valid.`);
+  console.error(`${redactSecrets(baseUrlRes.error)} Model calls will refuse until GEMINI_BASE_URL is valid.`);
 }
 
 // 5. Initialize observability, MCP client, and ACP router.
 const telemetry = initTelemetry({
-  secrets: apiKeyRes.secrets,
+  secrets: registeredSecrets,
   trace: traceRes.settings
 });
 const metrics = initMetrics(process.env);
@@ -140,20 +144,22 @@ const metrics = initMetrics(process.env);
 const primaryThinkingLabel = thinkingRes.primary?.thinkingLevel ?? 'default';
 const fallbackThinkingLabel = thinkingRes.fallback?.thinkingLevel ?? 'default';
 console.info(
-  `[config] version=${PACKAGE_VERSION} model=${modelRes.model} fallback_model=${fallbackRes.model ?? 'none'} ` +
-    `thinking=${primaryThinkingLabel} fallback_thinking=${fallbackThinkingLabel} ` +
-    `include_thoughts=${String(thinkingRes.includeThoughts)} max_iterations=${iterRes.limit.toString()} ` +
-    `request_timeout_ms=${reqTimeoutRes.timeoutMs.toString()} first_event_timeout_ms=${firstEventRes.timeoutMs.toString()} ` +
-    `max_retries=${maxRetriesRes.retries.toString()} wrapup_iterations=${wrapupRes.iterations.toString()} ` +
-    `reply_nudges=${nudgesRes.nudges.toString()} max_history_turns=${historyRes.maxUnits?.toString() ?? 'unbounded'} ` +
-    `tool_timeout_ms=${toolTimeoutRes.timeoutMs.toString()}`
+  redactSecrets(
+    `[config] version=${PACKAGE_VERSION} model=${modelRes.model} fallback_model=${fallbackRes.model ?? 'none'} ` +
+      `thinking=${primaryThinkingLabel} fallback_thinking=${fallbackThinkingLabel} ` +
+      `include_thoughts=${String(thinkingRes.includeThoughts)} max_iterations=${iterRes.limit.toString()} ` +
+      `request_timeout_ms=${reqTimeoutRes.timeoutMs.toString()} first_event_timeout_ms=${firstEventRes.timeoutMs.toString()} ` +
+      `max_retries=${maxRetriesRes.retries.toString()} wrapup_iterations=${wrapupRes.iterations.toString()} ` +
+      `reply_nudges=${nudgesRes.nudges.toString()} max_history_turns=${historyRes.maxUnits?.toString() ?? 'unbounded'} ` +
+      `tool_timeout_ms=${toolTimeoutRes.timeoutMs.toString()}`
+  )
 );
 
 if (telemetry) {
   for (const w of traceRes.warnings) {
-    console.warn(w);
+    console.warn(redactSecrets(w));
   }
-  console.info(`[config] tracing ${describeTraceSettings(traceRes.settings)}`);
+  console.info(redactSecrets(`[config] tracing ${describeTraceSettings(traceRes.settings)}`));
 }
 
 const sendFrame = (frame: object): void => {
@@ -163,14 +169,14 @@ const sendFrame = (frame: object): void => {
 const mcp = new McpClient(mcpConfigRes.command, mcpConfigRes.args, {
   toolTimeoutMs: toolTimeoutRes.timeoutMs,
   checkDeclarations: async (batch) => {
-    if (baseUrlRes.baseUrl === null || !apiKeyRes.key) {
+    if (baseUrlRes.baseUrl === null || !geminiApiKey) {
       return { ok: true };
     }
     return countTokens({
       baseUrl: baseUrlRes.baseUrl,
       apiVersion: apiVersionRes.apiVersion,
       model: modelRes.model,
-      apiKey: apiKeyRes.key,
+      apiKey: geminiApiKey,
       declarations: batch,
       redact: redactSecrets
     });
@@ -182,7 +188,7 @@ const mcp = new McpClient(mcpConfigRes.command, mcpConfigRes.args, {
 
 mcp.init().catch((err: unknown) => {
   const msg = err instanceof Error ? err.message : String(err);
-  console.warn(`MCP initial connection failed: ${msg}. Will retry when tools are needed.`);
+  console.warn(redactSecrets(`MCP initial connection failed: ${msg}. Will retry when tools are needed.`));
 });
 
 const routers = new ModelRouterRegistry();
@@ -192,7 +198,7 @@ const loopConfig: LoopConfig = {
   baseUrl: baseUrlRes.baseUrl,
   baseUrlError: baseUrlRes.baseUrl === null ? baseUrlRes.error : undefined,
   apiVersion: apiVersionRes.apiVersion,
-  apiKey: apiKeyRes.key,
+  apiKey: geminiApiKey,
   fallbackModel: fallbackRes.model,
   thinking: {
     primary: thinkingRes.primary,
@@ -232,7 +238,7 @@ function readSystemPromptFile(): string | null {
     return readFileSync(filePath, 'utf8');
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`Could not read system prompt file ${filePath}: ${msg}`);
+    console.warn(redactSecrets(`Could not read system prompt file ${filePath}: ${msg}`));
     return null;
   }
 }
