@@ -219,6 +219,8 @@ describe('repository governance, CI workflows & action SHA pinning', () => {
     expect(jobs.publish).toContain('package-manager-cache: false');
     expect(jobs.publish).toContain('npm audit signatures');
     expect(jobs.publish).toContain('npm publish');
+    expect(jobs.publish).toContain('"${PWD}"/dist-pack/*.tgz');
+    expect(jobs.publish).toContain('--ignore-scripts');
     expect(jobs.publish).toContain('--provenance');
     expect(jobs.publish).toMatch(/sha512sum|shasum -a 512|sha512/);
     expect(jobs.publish).not.toMatch(/\b(?:always|failure|cancelled)\(\)/);
