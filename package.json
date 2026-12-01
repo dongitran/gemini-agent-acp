@@ -1,0 +1,82 @@
+{
+  "name": "gemini-agent-acp",
+  "version": "0.1.0",
+  "description": "Agent Client Protocol (ACP) adapter for Google Gemini Developer API (v1beta) with Model Context Protocol (MCP) tool execution",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "gemini-agent-acp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc && chmod +x dist/index.js",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "lint": "eslint src tests scripts vitest.config.ts eslint.config.js",
+    "lint:fix": "eslint src tests scripts vitest.config.ts eslint.config.js --fix",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "test:ci": "npm run build && vitest run --fileParallelism=false",
+    "test:coverage": "npm run build && vitest run --fileParallelism=false --coverage",
+    "verify:package": "node scripts/verify-package.mjs",
+    "start": "node dist/index.js",
+    "prepare": "husky",
+    "prepublishOnly": "npm run typecheck && npm run lint && npm run test:ci"
+  },
+  "lint-staged": {
+    "*.{ts,js,mjs}": [
+      "eslint --fix"
+    ]
+  },
+  "keywords": [
+    "acp",
+    "agent-client-protocol",
+    "gemini",
+    "google-gemini",
+    "ai-agents",
+    "agentic-ai",
+    "mcp",
+    "model-context-protocol"
+  ],
+  "author": "Dong Tran",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dongitran/gemini-agent-acp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dongitran/gemini-agent-acp/issues"
+  },
+  "homepage": "https://github.com/dongitran/gemini-agent-acp#readme",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@opentelemetry/api": "1.9.1",
+    "@opentelemetry/exporter-metrics-otlp-proto": "0.223.2",
+    "@opentelemetry/exporter-trace-otlp-proto": "0.223.2",
+    "@opentelemetry/resources": "2.12.1",
+    "@opentelemetry/sdk-metrics": "2.12.1",
+    "@opentelemetry/sdk-trace-node": "2.12.1",
+    "@opentelemetry/semantic-conventions": "1.45.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@typescript-eslint/eslint-plugin": "^8.68.0",
+    "@typescript-eslint/parser": "^8.68.0",
+    "@vitest/coverage-v8": "^4.1.12",
+    "eslint": "^10.15.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.2",
+    "typescript": "~5.9.0",
+    "vitest": "^4.1.12"
+  }
+}
