@@ -52,6 +52,6 @@ export interface TurnSpanPort {
 /** Telemetry service factory port (OpenInference Arize Phoenix). */
 export interface TelemetryPort {
   startTurnSpan(sessionId: string, promptText: string, model: string): TurnSpanPort | undefined;
-  backgroundFlush(): Promise<void>;
+  backgroundFlush(timeoutMs?: number): Promise<void>;
   shutdown(): Promise<void>;
 }
