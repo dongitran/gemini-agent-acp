@@ -36,7 +36,7 @@ export interface BuildRequestParams {
   contents: GeminiContent[];
   systemInstruction?: string;
   tools?: GeminiFunctionDeclaration[];
-  temperature: number;
+  temperature?: number;
   thinkingConfig?: GeminiThinkingConfig | null;
   safetySettings?: SafetySetting[];
   store?: boolean;
@@ -44,18 +44,19 @@ export interface BuildRequestParams {
 
 /** Builds a `GenerateContentRequest` payload, omitting unset or empty optional blocks. */
 export function buildRequest(p: BuildRequestParams): GeminiGenerateRequest {
-  const generationConfig: GeminiGenerateRequest['generationConfig'] = {
-    temperature: p.temperature,
-  };
+  const generationConfig: NonNullable<GeminiGenerateRequest['generationConfig']> = {};
+  if (p.temperature !== undefined) {
+    generationConfig.temperature = p.temperature;
+  }
   if (p.thinkingConfig && Object.keys(p.thinkingConfig).length > 0) {
     generationConfig.thinkingConfig = { ...p.thinkingConfig };
   }
 
-  const req: GeminiGenerateRequest = {
-    contents: p.contents,
-    generationConfig,
-  };
+  const req: GeminiGenerateRequest = { contents: p.contents };
 
+  if (Object.keys(generationConfig).length > 0) {
+    req.generationConfig = generationConfig;
+  }
   if (p.systemInstruction !== undefined && p.systemInstruction.trim() !== '') {
     req.systemInstruction = { parts: [{ text: p.systemInstruction }] };
   }

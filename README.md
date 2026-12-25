@@ -61,7 +61,7 @@ gemini-agent-acp --version
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Initial model id (`models/` prefix is stripped if present). |
 | `GEMINI_FALLBACK_MODEL` | unset | Optional failover model on `429`/`5xx`/first-event stall (ignored if equal to primary). |
 | `GEMINI_AVAILABLE_MODELS` | `gemini-4-hydrogen,gemini-3.8-flash,gemini-3.5-flash-lite` | Comma-separated model catalog advertised in `session/new` (`primary` and `fallback` are always included). |
-| `GEMINI_TEMPERATURE` | `1.0` | Finite float in `[0, 2]`. |
+| `GEMINI_TEMPERATURE` | unset (not sent) | Finite float in `[0, 2]`, sent only when set. Google [has deprecated](https://aistudio.google.com/docs/troubleshooting) `temperature`: newer models ignore it, and future models may reject it with `400`. |
 | `GEMINI_THINKING_LEVEL` | unset (model default) | `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `XHIGH` (other values are ignored with a warning). |
 | `GEMINI_FALLBACK_THINKING_LEVEL` | unset (model default) | Thinking level applied when failing over to `GEMINI_FALLBACK_MODEL`. |
 | `GEMINI_THINKING_BUDGET` | unset | Integer `>= -1` (`0` disables on supported Gemini 2.5 models; ignored when `GEMINI_THINKING_LEVEL` is set). |

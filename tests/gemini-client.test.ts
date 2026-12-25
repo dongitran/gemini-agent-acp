@@ -62,12 +62,10 @@ describe('buildStreamUrl & buildRequest', () => {
         contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
         systemInstruction: '   ',
         tools: [],
-        temperature: 1.0,
         thinkingConfig: null,
       }),
     ).toEqual({
       contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
-      generationConfig: { temperature: 1.0 },
     });
     expect(
       buildRequest({

@@ -204,7 +204,7 @@ const loopConfig: LoopConfig = {
     primary: thinkingRes.primary,
     fallback: thinkingRes.fallback
   },
-  temperature: temperatureRes.temperature,
+  ...(temperatureRes.temperature !== undefined ? { temperature: temperatureRes.temperature } : {}),
   ...(safetyRes.settings && safetyRes.settings.length > 0 ? { safetySettings: safetyRes.settings } : {}),
   ...(storeRes.store !== undefined ? { store: storeRes.store } : {}),
   requestTimeoutMs: reqTimeoutRes.timeoutMs,
