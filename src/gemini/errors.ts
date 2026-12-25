@@ -54,6 +54,57 @@ export class MissingApiKeyError extends Error {
   }
 }
 
+/** The configured key is not one run of visible ASCII, so it is not sent: an authentication failure too. */
+export class MalformedApiKeyError extends Error {
+  constructor() {
+    super(
+      'GEMINI_API_KEY / GOOGLE_API_KEY is malformed: it holds a space, a line break or another character that is not ' +
+        'part of an API key. Set it to the key alone and restart the agent.'
+    );
+    this.name = 'MalformedApiKeyError';
+  }
+}
+
+/** The API refused the key. The message says which setting to mend and holds no part of the key. */
+export class RejectedKeyError extends ModelHttpError {
+  constructor(status: number, message: string, detail?: ModelHttpErrorDetail) {
+    super(status, message, detail);
+    this.name = 'RejectedKeyError';
+  }
+}
+
+/** How many characters of the key in a row make a text unfit to quote. */
+const KEY_FRAGMENT_LENGTH = 4;
+
+/** Whether `text` repeats any part of `key`: a server may name the key it refused, mostly masked. */
+export function quotesApiKey(text: string, key: string): boolean {
+  const width = Math.min(KEY_FRAGMENT_LENGTH, key.length);
+  for (let at = 0; width > 0 && at + width <= key.length; at += 1) {
+    if (text.includes(key.slice(at, at + width))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * A refusal of the key becomes a {@link RejectedKeyError} that keeps the API's text only when that holds no part of the
+ * key. Any other error is returned as it is.
+ */
+export function describeKeyRejection(err: ModelHttpError, key: string): ModelHttpError {
+  if (classifyGeminiError(err).errorClass !== 'auth') {
+    return err;
+  }
+  const refused =
+    `Gemini API error (HTTP ${err.status.toString()}): the API rejected GEMINI_API_KEY / GOOGLE_API_KEY. ` +
+    'Check the key and restart the agent.';
+  return new RejectedKeyError(
+    err.status,
+    quotesApiKey(err.message, key) ? refused : `${refused} The API said: ${err.message}`,
+    { status: err.errorStatus, reason: err.reason, retryDelayMs: err.retryDelayMs }
+  );
+}
+
 /** Parses `google.rpc.RetryInfo.retryDelay` (`"35s"`, `"1.5s"`, `"250ms"`, or Duration object) from `error.details`. */
 export function parseRetryDelayMs(details: unknown): number | undefined {
   if (!Array.isArray(details)) {
@@ -148,7 +199,7 @@ export interface ErrorClassification {
 
 /** Classifies any thrown error during a Gemini model attempt into canonical `ErrorClass`, retryability, and failover eligibility. */
 export function classifyGeminiError(err: unknown): ErrorClassification {
-  if (err instanceof MissingApiKeyError) {
+  if (err instanceof MissingApiKeyError || err instanceof MalformedApiKeyError) {
     return { errorClass: 'auth', retryable: false, failover: false };
   }
   if (err instanceof FirstEventTimeoutError || err instanceof ModelEmptyStreamError) {
@@ -164,6 +215,7 @@ export function classifyGeminiError(err: unknown): ErrorClassification {
   if (err instanceof ModelHttpError) {
     const httpCode = err.status;
     if (
+      err instanceof RejectedKeyError ||
       httpCode === 401 ||
       httpCode === 403 ||
       err.reason === 'API_KEY_INVALID' ||

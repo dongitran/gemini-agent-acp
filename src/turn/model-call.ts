@@ -6,9 +6,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { SessionState } from '../acp/session.js';
 import type { TurnUsage } from '../acp/usage.js';
+import { isWellFormedApiKey } from '../config.js';
 import { buildRequest, streamGenerateContent } from '../gemini/client.js';
 import {
   classifyGeminiError,
+  MalformedApiKeyError,
   MissingApiKeyError,
   ModelHttpError,
   retryDelayMs,
@@ -171,6 +173,9 @@ export async function callModel(
 
   if (!config.apiKey) {
     throw new MissingApiKeyError();
+  }
+  if (!isWellFormedApiKey(config.apiKey)) {
+    throw new MalformedApiKeyError();
   }
   if (config.baseUrl === null) {
     throw new Error(config.baseUrlError ?? 'GEMINI_BASE_URL is invalid');

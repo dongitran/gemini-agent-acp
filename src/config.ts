@@ -128,6 +128,14 @@ export function resolveApiKey(env: Env, secretsPath = '/run/agent-secrets/env'):
   };
 }
 
+/**
+ * A key is sent in an HTTP header as it is, so it has to be one run of visible ASCII: a space, a line break or any
+ * other character means something else got into it.
+ */
+export function isWellFormedApiKey(key: string): boolean {
+  return /^[\x21-\x7e]+$/.test(key);
+}
+
 /** Deletes all non-preserved `GEMINI_*` / `GOOGLE_*` environment variables in memory. */
 export function purgeGeminiSecrets(env: Record<string, string | undefined>): void {
   for (const envKey of Object.keys(env)) {
