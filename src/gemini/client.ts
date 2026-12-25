@@ -198,7 +198,7 @@ export async function streamGenerateContent(
         const msg = readErr instanceof Error ? readErr.message : String(readErr);
         bodyText = `(HTTP ${response.status.toString()} error body read failed: ${msg})`;
       }
-      throw describeKeyRejection(parseGeminiHttpError(response.status, bodyText, redact), p.apiKey);
+      throw describeKeyRejection(parseGeminiHttpError(response.status, bodyText, redact), p.apiKey, p.baseUrl);
     }
 
     clearTimeout(responseTimer);
@@ -288,7 +288,7 @@ export async function countTokens(p: {
       return { ok: true };
     }
     const text = await response.text().catch(() => '');
-    const httpErr = describeKeyRejection(parseGeminiHttpError(response.status, text, redact), p.apiKey);
+    const httpErr = describeKeyRejection(parseGeminiHttpError(response.status, text, redact), p.apiKey, p.baseUrl);
     const cls = classifyGeminiError(httpErr);
     if (cls.errorClass === 'auth') {
       return { ok: false, kind: 'auth', status: response.status, message: httpErr.message };

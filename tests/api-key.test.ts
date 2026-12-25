@@ -3,8 +3,9 @@
  * says to fix the key, and nothing the adapter writes holds any part of it.
  */
 import type http from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
-import { isWellFormedApiKey } from '../src/config.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_BASE_URL, isWellFormedApiKey } from '../src/config.js';
+import { countTokens, streamGenerateContent } from '../src/gemini/client.js';
 import { classifyGeminiError, describeKeyRejection, ModelHttpError, quotesApiKey } from '../src/gemini/errors.js';
 import { runSpawnedAdapter, waitFor } from './helpers/acp.js';
 import { createTurnHarness, type GeminiHandler } from './helpers/mock-gemini.js';
@@ -80,7 +81,11 @@ describe('a refusal of the key', () => {
   });
 
   it('stays an auth error when its text is left out', () => {
-    const err = describeKeyRejection(new ModelHttpError(400, `API key not valid: ****${KEY.slice(-4)}`), KEY);
+    const err = describeKeyRejection(
+      new ModelHttpError(400, `API key not valid: ****${KEY.slice(-4)}`),
+      KEY,
+      DEFAULT_BASE_URL
+    );
     expect(err.message).toBe(`Gemini API error (HTTP 400): ${REFUSED}`);
     expect(classifyGeminiError(err)).toMatchObject({ errorClass: 'auth', httpCode: 400, retryable: false });
   });
@@ -88,15 +93,26 @@ describe('a refusal of the key', () => {
   it('keeps a text that quotes nothing of the key, with the status and reason', () => {
     const err = describeKeyRejection(
       new ModelHttpError(403, 'The caller does not have permission.', { status: 'PERMISSION_DENIED', reason: 'X' }),
-      KEY
+      KEY,
+      DEFAULT_BASE_URL
     );
     expect(err.message).toBe(`Gemini API error (HTTP 403): ${REFUSED} The API said: The caller does not have permission.`);
     expect(err).toMatchObject({ status: 403, errorStatus: 'PERMISSION_DENIED', reason: 'X' });
   });
 
+  it('leaves out the text of any other base URL, whatever it holds', () => {
+    const err = describeKeyRejection(
+      new ModelHttpError(403, 'The caller does not have permission.', { status: 'PERMISSION_DENIED', reason: 'X' }),
+      KEY,
+      'https://proxy.example.com'
+    );
+    expect(err.message).toBe(`Gemini API error (HTTP 403): ${REFUSED}`);
+    expect(err).toMatchObject({ status: 403, errorStatus: 'PERMISSION_DENIED', reason: 'X' });
+  });
+
   it('leaves any other error as it is', () => {
     const err = new ModelHttpError(429, 'Quota exceeded.');
-    expect(describeKeyRejection(err, KEY)).toBe(err);
+    expect(describeKeyRejection(err, KEY, DEFAULT_BASE_URL)).toBe(err);
   });
 });
 
@@ -165,5 +181,51 @@ describe('the adapter binary with a key that cannot be used', () => {
     });
     expect(run.stderr).toContain('Tool schema check returned auth error');
     expectKeyHidden(`${run.stdout}\n${run.stderr}\n${JSON.stringify(run.spans)}`);
+  }, 15_000);
+});
+
+describe('a refusal from the default base URL', () => {
+  it('still says why, from the tool check and the turn', async () => {
+    vi.stubGlobal('fetch', async () =>
+      new Response(JSON.stringify({ error: { message: 'Permission denied.' } }), { status: 403 })
+    );
+    cleanups.push(async () => {
+      vi.unstubAllGlobals();
+    });
+    const call = { baseUrl: DEFAULT_BASE_URL, apiVersion: 'v1beta', model: 'gemini-3.8-flash', apiKey: KEY };
+    const said = `Gemini API error (HTTP 403): ${REFUSED} The API said: Permission denied.`;
+
+    expect(await countTokens({ ...call, declarations: [] })).toMatchObject({ kind: 'auth', message: said });
+    await expect(
+      streamGenerateContent({ ...call, request: { contents: [] }, requestTimeoutMs: 5000, firstEventTimeoutMs: 5000 })
+    ).rejects.toThrow(said);
+  });
+});
+
+describe('a refusal from another GEMINI_BASE_URL', () => {
+  it.each([
+    ['in the Gemini error shape', KEY, { error: { message: `bad key ***${KEY.slice(-3)}` } }],
+    ['in a shape of its own', `"${KEY}"`, { detail: `bad key ****${`"${KEY}"`.slice(-4)}` }]
+  ])('repeats nothing the server says %s', async (_what, apiKey, body) => {
+    const deny = (res: http.ServerResponse) => {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    const run = await runSpawnedAdapter({
+      trace: true,
+      env: { GEMINI_API_KEY: apiKey },
+      countTokens: deny,
+      reply: deny,
+      run: async ({ send, stdout }) => promptSpawned(send, stdout)
+    });
+
+    expect(run.messages.find((m) => m.id === 2)?.error).toMatchObject({
+      code: -32000,
+      message: `gemini: Gemini API error (HTTP 401): ${REFUSED}`
+    });
+    expect(run.stderr).toContain('Tool schema check returned auth error');
+    const written = `${run.stdout}\n${run.stderr}\n${JSON.stringify(run.spans)}`;
+    expect(written).not.toContain(KEY.slice(-3));
+    expect(written).not.toContain('bad key');
   }, 15_000);
 });
