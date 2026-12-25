@@ -154,7 +154,7 @@ describe('reply nudge under Buzz 1.x', () => {
 
     const res = await h.startPrompt(MENTION).result;
 
-    expect(res?.error).toMatchObject({ code: -32000 });
+    expect(res?.error).toMatchObject({ code: -32603 });
     expect(h.posts()).toBe(1);
   });
 });

@@ -5,7 +5,7 @@ import {
   extractPromptText,
   resolveSessionSystemPrompt
 } from '../src/acp/router.js';
-import type { AcpDeps, AcpStopReason } from '../src/acp/router.js';
+import type { AcpDeps, AcpStopReason, TurnResult } from '../src/acp/router.js';
 import type { SessionState } from '../src/acp/session.js';
 import type { TurnUsage } from '../src/acp/usage.js';
 import type { McpTools } from '../src/mcp-client.js';
@@ -22,13 +22,7 @@ interface RpcFrame {
 function createHarness(overrides: Partial<AcpDeps> = {}) {
   const sent: RpcFrame[] = [];
   const readSystemPromptFile = vi.fn(() => 'FILE_PERSONA');
-  const defaultRunTurn = vi.fn<
-    (
-      session: SessionState,
-      id: string | number,
-      promptText: string
-    ) => Promise<{ stopReason: AcpStopReason; usage: ReturnType<TurnUsage['toAcp']> } | { error: string }>
-  >(async () => ({
+  const defaultRunTurn = vi.fn<(session: SessionState, id: string | number, promptText: string) => Promise<TurnResult>>(async () => ({
     stopReason: 'end_turn',
     usage: { inputTokens: 10, outputTokens: 5, thoughtTokens: 1, cachedReadTokens: 2, totalTokens: 17 }
   }));
@@ -323,14 +317,14 @@ describe('AcpRouter', () => {
     expect(capturedSession.thinkingLevel).toBeUndefined();
     expect(capturedSession.model).toBe('gemini-3.8-flash');
 
-    // Config changes blocked (-32000) while prompt runs
+    // Config changes blocked (-32600) while prompt runs
     await router.handle({
       jsonrpc: '2.0',
       id: 9,
       method: 'session/set_config_option',
       params: { sessionId: 's1', configId: 'model', value: 'gemini-4-hydrogen' }
     });
-    expect(sent[7]?.error?.code).toBe(-32000);
+    expect(sent[7]?.error?.code).toBe(-32600);
 
     await router.handle({
       jsonrpc: '2.0',
@@ -338,7 +332,7 @@ describe('AcpRouter', () => {
       method: 'session/set_model',
       params: { sessionId: 's1', modelId: 'gemini-4-hydrogen' }
     });
-    expect(sent[8]?.error?.code).toBe(-32000);
+    expect(sent[8]?.error?.code).toBe(-32600);
 
     // Steering while running -> injected
     await router.handle({
@@ -373,7 +367,7 @@ describe('AcpRouter', () => {
     expect(sent[11]?.result).toMatchObject({ stopReason: 'cancelled', sessionId: 's1' });
   });
 
-  it('maps runTurn { error } to -32000 gemini: <reason> and session/close cancels a running turn', async () => {
+  it('maps runTurn { error } of an API key failure to -32000 gemini: <reason> and session/close cancels a running turn', async () => {
     const abortSignals: AbortSignal[] = [];
     const { router, sent } = createHarness({
       runTurn: async (session) => {
@@ -381,7 +375,7 @@ describe('AcpRouter', () => {
           abortSignals.push(session.abortController.signal);
         }
         if (session.id === 's-err') {
-          return { error: 'GEMINI_API_KEY is not set' };
+          return { error: 'GEMINI_API_KEY is not set', errorClass: 'auth' };
         }
         return await new Promise((resolve) => {
           session.abortController?.signal.addEventListener('abort', () => {
@@ -410,5 +404,41 @@ describe('AcpRouter', () => {
     expect(abortSignals[1]?.aborted).toBe(true);
     await router.idle();
     await p;
+  });
+
+  it('keeps -32000 away from errors of the adapter itself and from a second prompt', async () => {
+    let release!: () => void;
+    const { router, sent } = createHarness({
+      runTurn: (session) => {
+        if (session.id === 'throws') {
+          return Promise.reject(new Error('boom'));
+        }
+        return new Promise((resolve) => {
+          release = () => resolve({ error: 'gemini: stopped', errorClass: 'other' });
+        });
+      },
+      openMcp: () => {
+        throw new Error('cannot open MCP');
+      }
+    });
+    const open = (id: number, sessionId: string, mcpServers: unknown[] = []) =>
+      router.handle({ jsonrpc: '2.0', id, method: 'session/new', params: { sessionId, mcpServers } });
+    const prompt = (id: number, sessionId: string) =>
+      router.handle({ jsonrpc: '2.0', id, method: 'session/prompt', params: { sessionId, prompt: 'hi' } });
+
+    await open(1, 'throws');
+    await prompt(2, 'throws');
+    expect(sent.at(-1)?.error).toEqual({ code: -32603, message: 'gemini: boom' });
+
+    await open(3, 'mcp', [{ type: 'http', name: 'buzz', url: 'http://127.0.0.1:1/mcp', headers: [] }]);
+    expect(sent.at(-1)?.error).toEqual({ code: -32603, message: 'cannot open MCP' });
+
+    await open(4, 'busy');
+    const running = prompt(5, 'busy');
+    await prompt(6, 'busy');
+    expect(sent.at(-1)?.error).toEqual({ code: -32600, message: 'Session busy already has an active prompt' });
+    release();
+    await running;
+    expect(sent.at(-1)?.error).toEqual({ code: -32603, message: 'gemini: stopped' });
   });
 });

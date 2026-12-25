@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MissingApiKeyError,
   ModelHttpError,
   ModelTimeoutError,
   classifyGeminiError,
@@ -80,6 +81,7 @@ describe('Gemini error classification [M5]', () => {
     [new ModelTimeoutError(90_000), 'timeout', true, false],
     [Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }), 'network', true, false],
     [Object.assign(new TypeError('terminated'), { cause: { code: 'UND_ERR_BODY_TIMEOUT' } }), 'network', true, false],
+    [new MissingApiKeyError(), 'auth', false, false],
     [new Error('unrelated boom'), 'other', false, false],
   ])('%s → %s', (err, errorClass, retryable, failover) => {
     expect(classifyGeminiError(err)).toMatchObject({ errorClass, retryable, failover });

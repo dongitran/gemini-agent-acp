@@ -87,7 +87,7 @@ describe('turn recovery, tool ordering, thinking adjustment, and compaction', ()
     expect(lastUserText).toMatch(/^\[gemini-agent-acp: your last answer was MALFORMED_FUNCTION_CALL/);
   });
 
-  it('SAFETY on the first call rolls back and answers refusal; PUP_LIMITED_DISABLED is -32000 [M3]', async () => {
+  it('SAFETY on the first call rolls back and answers refusal; PUP_LIMITED_DISABLED is -32603 [M3]', async () => {
     const hSafety = await createTurnHarness({
       handler: (res, n) => {
         if (n === 1) {
@@ -110,10 +110,10 @@ describe('turn recovery, tool ordering, thinking adjustment, and compaction', ()
     cleanups.push(hPup.cleanup);
 
     const rPup = await hPup.startPrompt('hi').result;
-    expect(rPup?.error).toEqual({ code: -32000, message: 'gemini: account limited (PUP_LIMITED_DISABLED)' });
+    expect(rPup?.error).toEqual({ code: -32603, message: 'gemini: account limited (PUP_LIMITED_DISABLED)' });
   });
 
-  it('exhausted 503 mid-turn commits completed steps and returns -32000 (or max_turn_requests if already posted)', async () => {
+  it('exhausted 503 mid-turn commits completed steps and returns -32603 (or max_turn_requests if already posted)', async () => {
     const hUnposted = await createTurnHarness({
       config: { maxRetries: 1 },
       handler: (res, n) => {
@@ -132,7 +132,7 @@ describe('turn recovery, tool ordering, thinking adjustment, and compaction', ()
     cleanups.push(hUnposted.cleanup);
 
     const r1 = await hUnposted.startPrompt('step 1').result;
-    expect(r1?.error).toMatchObject({ code: -32000 });
+    expect(r1?.error).toMatchObject({ code: -32603 });
     await hUnposted.startPrompt('retry prompt').result;
     // Completed meeting_wait step was committed, not rolled back!
     expect(

@@ -46,6 +46,14 @@ export class ModelTimeoutError extends Error {
   }
 }
 
+/** No API key is configured: an authentication failure, like a key the API rejects. */
+export class MissingApiKeyError extends Error {
+  constructor() {
+    super('GEMINI_API_KEY is not set');
+    this.name = 'MissingApiKeyError';
+  }
+}
+
 /** Parses `google.rpc.RetryInfo.retryDelay` (`"35s"`, `"1.5s"`, `"250ms"`, or Duration object) from `error.details`. */
 export function parseRetryDelayMs(details: unknown): number | undefined {
   if (!Array.isArray(details)) {
@@ -140,6 +148,9 @@ export interface ErrorClassification {
 
 /** Classifies any thrown error during a Gemini model attempt into canonical `ErrorClass`, retryability, and failover eligibility. */
 export function classifyGeminiError(err: unknown): ErrorClassification {
+  if (err instanceof MissingApiKeyError) {
+    return { errorClass: 'auth', retryable: false, failover: false };
+  }
   if (err instanceof FirstEventTimeoutError || err instanceof ModelEmptyStreamError) {
     return { errorClass: 'stall', retryable: true, failover: true };
   }
