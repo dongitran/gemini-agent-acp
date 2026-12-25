@@ -130,7 +130,8 @@ Line-delimited JSON-RPC 2.0 over `stdin` / `stdout`:
 - Other entries (stdio, SSE) are not connected; only their names are logged. Stdio tools come from `ACP_MCP_COMMAND` (under `buzz-acp`, `BUZZ_ACP_MCP_COMMAND`).
 - A tool name that two HTTP servers share is offered as `<server>__<tool>`. An HTTP server's tool hides an `ACP_MCP_COMMAND` tool of the same name.
 - `session/new` does not wait for the servers. A server that cannot be used does not fail the session: each turn tries it again and, while it fails, reports `MCP server "<name>" is unavailable` with a reason (HTTP status, connection error or timeout).
-- URLs, header values and tokens are not written to logs or traces. An error carries only an HTTP status, a system error code, a timeout or the server's JSON-RPC message. A URL, header value or credential query value (8 characters or more) that a server echoes back is replaced with `[REDACTED]`.
+- URLs, header values and tokens are not written to logs or traces. An error carries only an HTTP status, a system error code, a timeout or the server's JSON-RPC message, with any of them (8 characters or more) replaced by `[REDACTED]`.
+- What a server sends for the model (tool descriptions, schemas, results) loses only its credentials and its own URL (a URL that is just an origin stays). A credential is a header or query value whose name ends in a word such as `Authorization`, `Key`, `Token`, `Secret` or `Password`, or a header value sent as `Bearer` or `Basic`. Tool names, other header values and links under the URL are left as they are.
 
 ## License
 

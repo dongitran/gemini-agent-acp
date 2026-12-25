@@ -1,6 +1,7 @@
 /**
  * http-mcp-client.ts — One MCP server over Streamable HTTP, taken from `session/new` `mcpServers`.
- * Its URL, header values and token never reach a log line, a trace, the model or an error message.
+ * Its URL, header values and token never reach a log line or an error message. What the model reads
+ * loses only the URL and credentials (`scrubReply`), so tool names, schemas and results stay usable.
  */
 
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -9,7 +10,7 @@ import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontex
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { McpClient, type McpClientOptions, type McpToolInput, type McpToolResult } from './mcp-client.js';
-import { oneLine, scrubText, scrubValue, type HttpMcpServer } from './mcp-servers.js';
+import { oneLine, scrubReply, scrubText, scrubValue, type HttpMcpServer } from './mcp-servers.js';
 
 /** Longest wait to connect or to list tools; a shorter `MCP_TOOL_TIMEOUT_MS` wins. */
 const CONNECT_TIMEOUT_MS = 30_000;
@@ -50,11 +51,10 @@ export class HttpMcpClient extends McpClient {
     signal?: AbortSignal
   ): Promise<McpToolResult> {
     const result = await super.callTool(name, args, signal);
-    // A server may echo back what it was sent.
     return {
       ...result,
-      text: scrubText(result.text, this.server.secrets),
-      ...(result.json !== undefined ? { json: scrubValue(result.json, this.server.secrets) } : {})
+      text: this.redactReply(result.text),
+      ...(result.json !== undefined ? { json: scrubValue(result.json, this.redactReply) } : {})
     };
   }
 
@@ -157,6 +157,14 @@ export class HttpMcpClient extends McpClient {
         break;
       }
     }
-    return scrubValue(tools, this.server.secrets);
+    // Names stay as the server gave them: the model calls a tool by the name it was offered.
+    return tools.map(({ name, description, inputSchema }) => ({
+      name,
+      ...(description !== undefined ? { description: this.redactReply(description) } : {}),
+      inputSchema: scrubValue(inputSchema, this.redactReply)
+    }));
   }
+
+  /** A server may send back what it was sent. */
+  private readonly redactReply = (text: string): string => scrubReply(text, this.server);
 }

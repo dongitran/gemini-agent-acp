@@ -127,6 +127,61 @@ describe('gemini-agent-acp binary with HTTP MCP servers', () => {
     }
   }, 20_000);
 
+  it('does not rewrite tool names, schemas or results that hold an ordinary header value', async () => {
+    const deployed: Array<Record<string, unknown>> = [];
+    const server = await startHttpMcpServer({
+      tools: [
+        { name: 'list_pull_requests' },
+        {
+          name: 'deploy',
+          inputSchema: {
+            type: 'object',
+            properties: { environment: { type: 'string', enum: ['staging', 'production'] } }
+          },
+          call: (args) => {
+            deployed.push(args);
+            return { content: [{ type: 'text', text: `deployed to ${String(args.environment)}` }] };
+          }
+        }
+      ]
+    });
+    try {
+      const run = await runSpawnedAdapter({
+        reply: (res, n) => {
+          const calls = [
+            { id: 'c1', name: 'list_pull_requests' },
+            { id: 'c2', name: 'deploy', args: { environment: 'production' } }
+          ];
+          sse(res, n === 1 ? callChunks(calls) : textChunks('Done.'));
+        },
+        run: promptWith([
+          {
+            type: 'http',
+            name: 'gh',
+            url: server.url,
+            headers: [
+              ...server.headers,
+              { name: 'X-MCP-Toolsets', value: 'pull_requests' },
+              { name: 'X-Environment', value: 'production' }
+            ]
+          }
+        ])
+      });
+
+      expect(resultOf(run, 3).stopReason).toBe('end_turn');
+      expect(offeredTools(run.requests[0]!)).toEqual(expect.arrayContaining(['list_pull_requests', 'deploy']));
+      expect(JSON.stringify(run.requests[0]!.body.tools)).toContain('"enum":["staging","production"]');
+      expect(deployed).toEqual([{ environment: 'production' }]);
+      expect(toolResponses(run.requests[1]!).map((r) => r.response)).toEqual([
+        { result: 'ok' },
+        { result: 'deployed to production' }
+      ]);
+      expect(everythingWritten(run)).not.toContain(server.token);
+    } finally {
+      await server.close();
+    }
+  }, 20_000);
+
   it('says which servers it cannot use and still ends the turn, without their address or token', async () => {
     const failing = await startHttpMcpServer({ status: 500, query: 'token=query-secret-123456' });
     const silent = await startHttpMcpServer({ hang: ['initialize'] });

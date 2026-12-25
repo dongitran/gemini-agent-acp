@@ -29,8 +29,14 @@ async function startServer(options?: FakeHttpMcpOptions): Promise<FakeHttpMcp> {
   return server;
 }
 
-function connect(server: FakeHttpMcp, name = 'buzz', opts: McpClientOptions = { toolTimeoutMs: 2000 }): HttpMcpClient {
-  const [parsed] = parseMcpServers([{ type: 'http', name, url: server.url, headers: server.headers }]).http;
+function connect(
+  server: FakeHttpMcp,
+  name = 'buzz',
+  opts: McpClientOptions = { toolTimeoutMs: 2000 },
+  entry: { url?: string; headers?: Array<{ name: string; value: string }> } = {}
+): HttpMcpClient {
+  const headers = [...server.headers, ...(entry.headers ?? [])];
+  const [parsed] = parseMcpServers([{ type: 'http', name, url: entry.url ?? server.url, headers }]).http;
   const client = new HttpMcpClient(parsed!, opts);
   clients.push(client);
   return client;
@@ -97,6 +103,60 @@ describe('parseMcpServers', () => {
     expect(server!.secrets).toContain('query-secret-123456');
     expect(server!.secrets).toContain(server!.url.href);
     expect(server!.secrets).not.toContain('my-long-project');
+  });
+
+  it('takes a header or query value for a credential only when its name or auth scheme says so', () => {
+    const credentials = [
+      ['Authorization', 'Bearer scheme-token-value'],
+      ['PRIVATE-TOKEN', 'private-token-value'],
+      ['x-goog-api-key', 'goog-key-value'],
+      ['XAPIKey', 'acronym-key-value'],
+      ['Cookie', 'session=cookie-value'],
+      ['X-Hub-Signature-256', 'signature-value'],
+      ['x-authtoken', 'joined-token-value'],
+      ['X-Forwarded-Access', 'Bearer forwarded-token-value']
+    ];
+    const ordinary = [
+      ['X-MCP-Toolsets', 'pull_requests'],
+      ['X-Environment', 'production'],
+      ['X-Auth-Mode', 'passthrough'],
+      ['X-Author', 'release-manager'],
+      ['X-Max-Tokens', '128000000'],
+      ['X-Plan', 'Basic plan']
+    ];
+    const [server] = parseMcpServers([
+      {
+        type: 'http',
+        name: 'x',
+        url: 'https://example.com/mcp?access_token=query-token-value&language_code=zh-Hant-TW&design=material-you',
+        headers: [...credentials, ...ordinary].map(([name, value]) => ({ name, value }))
+      }
+    ]).http;
+
+    expect(server!.credentials).toContain('query-token-value');
+    for (const [, value] of credentials) {
+      expect(server!.credentials).toContain(value);
+    }
+    for (const value of [...ordinary.map(([, header]) => header), 'zh-Hant-TW', 'material-you']) {
+      expect(server!.credentials).not.toContain(value);
+    }
+    // Error messages and logs hide every header value, credential or not.
+    for (const [, value] of ordinary) {
+      expect(server!.secrets).toContain(value);
+    }
+  });
+
+  it('keeps the name of a server that shares a word with an ordinary header', () => {
+    const [server] = parseMcpServers([
+      {
+        type: 'http',
+        name: 'production',
+        url: 'https://example.com/mcp',
+        headers: [{ name: 'X-Environment', value: 'production' }]
+      }
+    ]).http;
+
+    expect(server!.name).toBe('production');
   });
 });
 
@@ -214,6 +274,69 @@ describe('HttpMcpClient', () => {
 
     expectNoSecrets(server, JSON.stringify(declarations));
     expect(declarations[0]!.description).toBe('Use [REDACTED] with [REDACTED]');
+  });
+
+  it('leaves names, schemas, arguments and results as they are when they hold an ordinary header value', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const schema = {
+      type: 'object',
+      properties: { environment: { type: 'string', enum: ['staging', 'production'] } }
+    };
+    const server = await startServer({
+      tools: [
+        { name: 'list_pull_requests', description: 'List pull_requests.' },
+        {
+          name: 'deploy',
+          description: 'Deploy to production.',
+          inputSchema: schema,
+          call: (args) => {
+            calls.push(args);
+            return { content: [{ type: 'text', text: JSON.stringify({ deployed: args.environment }) }] };
+          }
+        },
+        { name: 'locked', call: () => ({ rpcError: 'production is locked' }) }
+      ]
+    });
+    const client = connect(server, 'gh', undefined, {
+      headers: [
+        { name: 'X-MCP-Toolsets', value: 'pull_requests' },
+        { name: 'X-Environment', value: 'production' }
+      ]
+    });
+
+    const declarations = await client.getDeclarations();
+    const result = await client.callTool('deploy', { environment: 'production' });
+
+    expect(declarations.map((tool) => [tool.name, tool.description])).toEqual([
+      ['list_pull_requests', 'List pull_requests.'],
+      ['deploy', 'Deploy to production.'],
+      ['locked', '']
+    ]);
+    expect(declarations[1]!.parametersJsonSchema).toEqual(schema);
+    expect(calls).toEqual([{ environment: 'production' }]);
+    expect(result.json).toEqual({ deployed: 'production' });
+    expect(result.text).toBe('{"deployed":"production"}');
+    // An error message is not data: it hides every header value.
+    expect((await client.callTool('locked')).text).toBe('Tool execution error: MCP error -32000: [REDACTED] is locked');
+  });
+
+  it('keeps the links under its URL, or under its origin, that a server sends', async () => {
+    const tools = [{ name: 'links', call: () => ({ content: [{ type: 'text' as const, text: links }] }) }];
+    let links = '';
+    const endpoint = await startServer({ tools });
+    links = `${endpoint.url}/guide ${endpoint.url}-v2 ${endpoint.url}.json`;
+    const client = connect(endpoint);
+    await client.getDeclarations();
+    expect((await client.callTool('links')).text).toBe(links);
+    links = `at ${endpoint.url}, or ${endpoint.url}.`;
+    expect((await client.callTool('links')).text).toBe('at [REDACTED], or [REDACTED].');
+
+    const root = await startServer({ tools });
+    const origin = new URL(root.url).origin;
+    links = `${origin}/guide ${origin}/ ${origin}`;
+    const rootClient = connect(root, 'docs', undefined, { url: origin });
+    await rootClient.getDeclarations();
+    expect((await rootClient.callTool('links')).text).toBe(links);
   });
 
   it('ends the MCP session on close and does not reconnect afterwards', async () => {

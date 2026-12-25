@@ -118,7 +118,8 @@ export class SessionMcp implements McpTools {
 /** Creates the clients of a session's HTTP servers and starts connecting them in the background. */
 export function openSessionMcp(request: McpServersRequest, shared: McpTools, opts: McpClientOptions): SessionMcp {
   const servers = request.http.map((server) => {
-    for (const secret of server.secrets) {
+    // For traces. Other header values are ordinary words, which would be blanked everywhere.
+    for (const secret of [...server.urls, ...server.credentials]) {
       registerSecret(secret);
     }
     const client = new HttpMcpClient(server, opts);
