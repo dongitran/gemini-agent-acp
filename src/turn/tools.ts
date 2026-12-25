@@ -3,6 +3,7 @@
  * original-order response reconstruction, circuit-breaker recording, and ACP tool updates.
  */
 
+import { postsBuzzMessage } from '../buzz-app.js';
 import { toFunctionResponseObject } from '../gemini/history.js';
 import { extractPostedEventId } from '../nostr.js';
 import type { ToolErrorBreaker } from '../turn-stop.js';
@@ -78,13 +79,14 @@ function sendToolCallFinished(ctx: TurnContext, toolCallId: string, failed: bool
 /**
  * Executes one step's tool calls sequentially (reordered when `meeting_speak` follows a lookup),
  * checks cancel before every call and at the end, and appends `functionResponse` parts in call order.
+ * `posted` says a result named a posted event id, `sent` that a posting tool of Buzz 1.x succeeded.
  */
 export async function executeToolCalls(
   ctx: TurnContext,
   calls: GeminiFunctionCall[],
   breaker: ToolErrorBreaker,
   refuse?: (c: GeminiFunctionCall) => string | null
-): Promise<{ tripped: boolean; executed: number; posted: boolean }> {
+): Promise<{ tripped: boolean; executed: number; posted: boolean; sent: boolean }> {
   const execOrder = orderCalls(
     calls.map((c) => c.name),
     ctx.deps.config.lookupTools
@@ -97,6 +99,7 @@ export async function executeToolCalls(
   let tripped = false;
   let executed = 0;
   let posted = false;
+  let sent = false;
 
   for (const origIdx of execOrder) {
     throwIfCancelled(ctx);
@@ -141,6 +144,10 @@ export async function executeToolCalls(
     if (!result.isError && extractPostedEventId(result.text)) {
       posted = true;
     }
+    // A Buzz 1.x post names no `event_id`: it is known by the tool that made it.
+    if (!result.isError && postsBuzzMessage(ctx.session.mcp?.route(call.name))) {
+      sent = true;
+    }
 
     if (breaker.record(call.name, args, result.isError ? result.text : null)) {
       tripped = true;
@@ -165,5 +172,5 @@ export async function executeToolCalls(
     parts: responseParts
   });
 
-  return { tripped, executed, posted };
+  return { tripped, executed, posted, sent };
 }

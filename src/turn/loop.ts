@@ -6,6 +6,7 @@
 import type { AcpStopReason } from '../acp/router.js';
 import type { SessionState } from '../acp/session.js';
 import { TurnUsage, type AcpUsageSummary } from '../acp/usage.js';
+import { awaitsBuzzReply, postsBuzzMessage } from '../buzz-app.js';
 import { classifyGeminiError } from '../gemini/errors.js';
 import { compactHistory } from '../gemini/history.js';
 import { extractPostedEventId, parseNostrContext } from '../nostr.js';
@@ -15,6 +16,7 @@ import {
   correctiveNotice,
   describeTurnStop,
   isRepeatOfFailedCall,
+  mentionNudgeNotice,
   refusedToolError,
   replyNudgeNotice,
   stopMessageOf,
@@ -181,7 +183,8 @@ async function runWrapup(
       answer.llmSpan?.end();
 
       const res = await executeToolCalls(ctx, fnCalls, breaker, refuse);
-      if (res.posted) {
+      if (res.posted || res.sent) {
+        // The person has been told: another call could only post twice.
         posted = true;
         break;
       }
@@ -238,6 +241,21 @@ function reportUnavailableServers(ctx: TurnContext): void {
   }
 }
 
+/**
+ * The message that asks a turn to post an answer it only wrote, and how many times it may be sent; null when
+ * nothing is to be asked, since the client shows the text or nobody waits for it. Buzz 1.x is known by the
+ * tools it gives the session, a turn of buzz-acp by the event id in its prompt.
+ */
+function replyNudge(ctx: TurnContext, promptText: string): { text: string; times: number } | null {
+  const times = ctx.deps.config.replyNudges;
+  if (ctx.tools.some((tool) => postsBuzzMessage(ctx.session.mcp?.route(tool.name)))) {
+    // Buzz 1.x wants a reply only when the message asks something or the turn has something to tell, so this
+    // is said once: what the model writes after it is its decision.
+    return awaitsBuzzReply(promptText) ? { text: mentionNudgeNotice(), times: Math.min(times, 1) } : null;
+  }
+  return parseNostrContext(promptText).eventId ? { text: replyNudgeNotice(), times } : null;
+}
+
 /** Runs one full ACP `session/prompt` turn on `session`. */
 export async function runTurn(
   session: SessionState,
@@ -250,8 +268,6 @@ export async function runTurn(
   session.currentPromptIndex = session.contents.length;
   session.contents.push({ role: 'user', parts: [{ text: promptText }] });
 
-  const nostrMeta = parseNostrContext(promptText);
-  const answersBuzzEvent = Boolean(nostrMeta.eventId);
   const turnSpan = deps.telemetry?.startTurnSpan(session.id, promptText, session.model);
   const usage = new TurnUsage();
 
@@ -269,6 +285,8 @@ export async function runTurn(
   let iteration = 0;
   let completedSteps = 0;
   let posted = false;
+  // A Buzz 1.x post: not asked for or made again, but a model failure after it is still answered as an error.
+  let sent = false;
   let nudged = 0;
   let stop: TurnStop | null = null;
   let streamedVisibleInTurn = false;
@@ -283,6 +301,7 @@ export async function runTurn(
     }
     throwIfCancelled(ctx);
     reportUnavailableServers(ctx);
+    const nudge = replyNudge(ctx, promptText);
 
     while (iteration < deps.config.maxIterations) {
       throwIfCancelled(ctx);
@@ -445,14 +464,15 @@ export async function runTurn(
         }
 
         if (
-          answersBuzzEvent &&
+          nudge &&
           !posted &&
+          !sent &&
           text.trim() !== '' &&
-          nudged < deps.config.replyNudges &&
+          nudged < nudge.times &&
           iteration < deps.config.maxIterations
         ) {
           nudged += 1;
-          session.contents.push({ role: 'user', parts: [{ text: replyNudgeNotice() }] });
+          session.contents.push({ role: 'user', parts: [{ text: nudge.text }] });
           continue;
         }
 
@@ -475,6 +495,7 @@ export async function runTurn(
       const res = await executeToolCalls(ctx, calls, breaker);
       completedSteps += 1;
       posted ||= res.posted;
+      sent ||= res.sent;
       if (extractPostedEventId(text)) {
         posted = true;
       }
