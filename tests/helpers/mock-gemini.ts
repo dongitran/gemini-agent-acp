@@ -166,6 +166,8 @@ export interface HarnessOptions {
   metrics?: MetricsPort | null;
   availableModels?: string[];
   defaultModel?: string;
+  /** `session/new` `mcpServers`. */
+  mcpServers?: unknown[];
 }
 
 export async function createTurnHarness(opts: HarnessOptions) {
@@ -236,7 +238,7 @@ export async function createTurnHarness(opts: HarnessOptions) {
     jsonrpc: '2.0',
     id: ++rpcId,
     method: 'session/new',
-    params: { sessionId: 'test-session', mcpServers: [] }
+    params: { sessionId: 'test-session', mcpServers: opts.mcpServers ?? [] }
   });
 
   const startPrompt = (text: string) => {
@@ -275,6 +277,7 @@ export async function createTurnHarness(opts: HarnessOptions) {
 
   const cleanup = async () => {
     await router.idle();
+    await router.closeSessions();
     await mcp.close();
     await server.close();
     for (const [k, v] of Object.entries(savedEnv)) {

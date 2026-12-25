@@ -1,6 +1,6 @@
 /**
  * turn-stop.ts — Pure circuit breaker, stop descriptors, and adapter-to-model notices
- * (`wrapupNotice`, `replyNudgeNotice`, `correctiveNotice`).
+ * (`wrapupNotice`, `replyNudgeNotice`, `mentionNudgeNotice`, `correctiveNotice`).
  */
 
 /** Number of identical consecutive errors from one tool before stopping the turn. */
@@ -246,6 +246,20 @@ export function replyNudgeNotice(): string {
       'person who wrote to you has no answer.',
     'Post that answer now the way you normally answer them (for example with your reply tool, in the thread of the ' +
       'message in [Context]). Do not start any other work. After posting it, stop.'
+  ].join('\n');
+}
+
+/**
+ * The same for a mention of Buzz 1.x (src/buzz-app.ts). Buzz asks for an answer only when the message asked
+ * something or the turn has something to tell, so this one does not insist.
+ */
+export function mentionNudgeNotice(): string {
+  return [
+    REPLY_NUDGE_HEADER,
+    'You ended this turn with text of your own, which nobody sees: you have posted no message.',
+    'If the message asked you something, or your turn produced a result, a blocker or a question, post it now with your ' +
+      'send tool, where the instructions of this turn say to, then stop. Do not start any other work. If it needs no ' +
+      'reply, stop without posting.'
   ].join('\n');
 }
 

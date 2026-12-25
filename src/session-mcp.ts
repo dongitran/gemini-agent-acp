@@ -36,7 +36,8 @@ export class SessionMcp implements McpTools {
   private readonly shared: McpTools;
   private readonly invalid: readonly UnavailableMcpServer[];
   private readonly hiddenShared = new Set<string>();
-  private routes = new Map<string, { tools: McpTools; name: string }>();
+  /** `server` is set for a tool of a `session/new` server. */
+  private routes = new Map<string, { tools: McpTools; name: string; server?: string }>();
 
   constructor(
     servers: readonly SessionMcpServer[],
@@ -74,13 +75,13 @@ export class SessionMcp implements McpTools {
       uses.set(tool.name, (uses.get(tool.name) ?? 0) + 1);
     }
 
-    const routes = new Map<string, { tools: McpTools; name: string }>();
+    const routes = new Map<string, { tools: McpTools; name: string; server?: string }>();
     const declarations: GeminiFunctionDeclaration[] = [];
     this.servers.forEach((server, index) => {
       for (const tool of own[index] ?? []) {
         const wanted = (uses.get(tool.name) ?? 0) > 1 ? qualifiedName(server.name, tool.name) : tool.name;
         const name = freeName(wanted, routes);
-        routes.set(name, { tools: server.client, name: tool.name });
+        routes.set(name, { tools: server.client, name: tool.name, server: server.name });
         declarations.push({ ...tool, name });
       }
     });
@@ -97,6 +98,15 @@ export class SessionMcp implements McpTools {
     }
     this.routes = routes;
     return declarations;
+  }
+
+  /**
+   * The `session/new` server and its own tool that `name` of the last getDeclarations() stands for;
+   * undefined for a tool of the shared server.
+   */
+  route(name: string): { server: string; tool: string } | undefined {
+    const route = this.routes.get(name);
+    return route?.server === undefined ? undefined : { server: route.server, tool: route.name };
   }
 
   async callTool(name: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<McpToolResult> {

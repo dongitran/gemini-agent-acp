@@ -80,7 +80,7 @@ gemini-agent-acp --version
 | `ACP_SYSTEM_PROMPT_FILE` / `BUZZ_ACP_SYSTEM_PROMPT_FILE` | `./system-prompt.md` | Fallback system prompt file loaded only when `session/new` omits `systemPrompt` or uses `{ mode: "append" }`. |
 | `ACP_MAX_ITERATIONS` / `BUZZ_MAX_ITERATIONS` | `15` (`25` for coder/builder) | Max model iterations per turn (`AGENT_ROLE=coder` or `builder`, or model id containing `coder`, defaults to `25`). |
 | `ACP_WRAPUP_ITERATIONS` | `2` | Bounded `0..5` wrap-up iterations when hitting iteration limit or circuit breaker (tools stay available except previously failed calls refused by the breaker). |
-| `ACP_REPLY_NUDGES` | `1` | Bounded `0..3` nudges when a Buzz event turn ends with non-empty plain text without calling a posting tool or publishing an event id. |
+| `ACP_REPLY_NUDGES` | `1` | Bounded `0..3` nudges when a Buzz turn ends with non-empty plain text and nothing posted: a `buzz-acp` turn (its prompt names an `Event ID:`) with no published event id, or a [Buzz 1.x](#mcp-servers-from-sessionnew) mention or DM with nothing sent (at most one nudge there). |
 | `ACP_LOOKUP_TOOLS` | `knowledge_search,knowledge_show,knowledge_evidence` | Comma-separated tool names ordered after `meeting_speak` in parallel batches. |
 | `GEMINI_REQUEST_TIMEOUT_MS` | `90000` | Per-HTTP attempt stall/request timeout (`ms`). |
 | `GEMINI_FIRST_EVENT_TIMEOUT_MS` | `300000` | Maximum wait (`ms`) for first meaningful SSE event (guards against silent queue holds). |
@@ -128,6 +128,7 @@ Line-delimited JSON-RPC 2.0 over `stdin` / `stdout`:
 
 - `http` entries (`{ "type": "http", "name", "url", "headers": [{ "name", "value" }] }`) are connected over Streamable HTTP for that session. Their tools are offered to the model together with those of `ACP_MCP_COMMAND`. Buzz 1.x hands its tools to agents this way.
 - Other entries (stdio, SSE) are not connected; only their names are logged. Stdio tools come from `ACP_MCP_COMMAND` (under `buzz-acp`, `BUZZ_ACP_MCP_COMMAND`).
+- Buzz 1.x posts none of the agent's text. A turn of it that delivers a mention or DM (`<mention>` and `<buzz-event>` in the prompt) and ends with text only, with no successful `send`, `reply_in_subthread` or `edit` of the `buzz` server, is asked once to post it, or to stop if the message needs no reply; a `react` is no post. The turns of wakes, watches and timers are never asked, nor is one Buzz gives again after an interruption, which may have posted already. A model failure after a post is still answered as an error.
 - A tool name that two HTTP servers share is offered as `<server>__<tool>`. An HTTP server's tool hides an `ACP_MCP_COMMAND` tool of the same name.
 - `session/new` does not wait for the servers. A server that cannot be used does not fail the session: each turn tries it again and, while it fails, reports `MCP server "<name>" is unavailable` with a reason (HTTP status, connection error or timeout).
 - URLs, header values and tokens are not written to logs or traces. An error carries only an HTTP status, a system error code, a timeout or the server's JSON-RPC message, with any of them (8 characters or more) replaced by `[REDACTED]`.
