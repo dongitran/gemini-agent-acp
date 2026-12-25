@@ -4,6 +4,7 @@
  * Classification relies primarily on HTTP status and `error.status` (treatment of `details[].reason` is optional,
  * because live 503 responses omit `MODEL_CAPACITY_EXHAUSTED`), plus explicit history-shape and thinking-level detection.
  */
+import { DEFAULT_BASE_URL } from '../config.js';
 import type { ErrorClass, ThinkingLevel } from '../types.js';
 import {
   FirstEventTimeoutError,
@@ -88,21 +89,23 @@ export function quotesApiKey(text: string, key: string): boolean {
 }
 
 /**
- * A refusal of the key becomes a {@link RejectedKeyError} that keeps the API's text only when that holds no part of the
- * key. Any other error is returned as it is.
+ * A refusal of the key becomes a {@link RejectedKeyError}. It keeps the server's text only when `baseUrl` is the default
+ * one and the text holds no part of the key: nothing another server says is repeated. Any other error is returned as it
+ * is.
  */
-export function describeKeyRejection(err: ModelHttpError, key: string): ModelHttpError {
+export function describeKeyRejection(err: ModelHttpError, key: string, baseUrl: string): ModelHttpError {
   if (classifyGeminiError(err).errorClass !== 'auth') {
     return err;
   }
   const refused =
     `Gemini API error (HTTP ${err.status.toString()}): the API rejected GEMINI_API_KEY / GOOGLE_API_KEY. ` +
     'Check the key and restart the agent.';
-  return new RejectedKeyError(
-    err.status,
-    quotesApiKey(err.message, key) ? refused : `${refused} The API said: ${err.message}`,
-    { status: err.errorStatus, reason: err.reason, retryDelayMs: err.retryDelayMs }
-  );
+  const quotable = baseUrl === DEFAULT_BASE_URL && !quotesApiKey(err.message, key);
+  return new RejectedKeyError(err.status, quotable ? `${refused} The API said: ${err.message}` : refused, {
+    status: err.errorStatus,
+    reason: err.reason,
+    retryDelayMs: err.retryDelayMs
+  });
 }
 
 /** Parses `google.rpc.RetryInfo.retryDelay` (`"35s"`, `"1.5s"`, `"250ms"`, or Duration object) from `error.details`. */
