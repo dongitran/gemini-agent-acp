@@ -277,26 +277,26 @@ export function resolveAvailableModels(env: Env, primary: string, fallback: stri
   return [...unique];
 }
 
-export const DEFAULT_TEMPERATURE = 1.0;
 const STRICT_NUMBER_RE = /^-?(?:\d+\.?\d*|\.\d+)$/;
 
-/** Resolves `GEMINI_TEMPERATURE` strictly within `[0, 2]` (default `1.0`). */
-export function resolveTemperature(env: Env): { temperature: number; warnings: string[] } {
+/**
+ * Resolves `GEMINI_TEMPERATURE` strictly within `[0, 2]`. There is no default: Google has deprecated the parameter,
+ * so it is only sent when the user sets a valid value.
+ */
+export function resolveTemperature(env: Env): { temperature?: number; warnings: string[] } {
   const raw = (env.GEMINI_TEMPERATURE ?? '').trim();
   if (raw === '') {
-    return { temperature: DEFAULT_TEMPERATURE, warnings: [] };
+    return { warnings: [] };
   }
   if (!STRICT_NUMBER_RE.test(raw)) {
     return {
-      temperature: DEFAULT_TEMPERATURE,
-      warnings: [`Ignoring GEMINI_TEMPERATURE="${raw}": expected a finite number in [0, 2]; using 1.0.`],
+      warnings: [`Ignoring GEMINI_TEMPERATURE="${raw}": expected a finite number in [0, 2]; not sending temperature.`],
     };
   }
   const value = Number(raw);
   if (!Number.isFinite(value) || value < 0 || value > 2) {
     return {
-      temperature: DEFAULT_TEMPERATURE,
-      warnings: [`Ignoring GEMINI_TEMPERATURE="${raw}": expected value in [0, 2]; using 1.0.`],
+      warnings: [`Ignoring GEMINI_TEMPERATURE="${raw}": expected value in [0, 2]; not sending temperature.`],
     };
   }
   return { temperature: value, warnings: [] };

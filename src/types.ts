@@ -49,8 +49,8 @@ export interface GeminiGenerateRequest {
   contents: GeminiContent[];
   systemInstruction?: { parts: { text: string }[] };
   tools?: { functionDeclarations: GeminiFunctionDeclaration[] }[];
-  generationConfig: {
-    temperature: number;
+  generationConfig?: {
+    temperature?: number;
     thinkingConfig?: GeminiThinkingConfig;
   };
   safetySettings?: SafetySetting[];

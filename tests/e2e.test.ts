@@ -282,6 +282,26 @@ describe('gemini-agent-acp binary end-to-end', () => {
     expect(runSigAfterEof.messages.find((m) => m.id === 2)?.result).toMatchObject({ stopReason: 'cancelled' });
   }, 25_000);
 
+  it('sends temperature to the API only when GEMINI_TEMPERATURE is set', async () => {
+    const sentGenerationConfig = async (env: Record<string, string>) => {
+      const run = await runSpawnedAdapter({
+        env,
+        reply: (res) => sse(res, textChunks('ok')),
+        run: async ({ send, stdout }) => {
+          send({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { sessionId: 's-temp', mcpServers: [] } });
+          await waitFor(() => stdout().includes('"id":1'), 5000, 'session/new');
+          send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 's-temp', prompt: 'hi' } });
+          await waitFor(() => stdout().includes('"id":2'), 10_000, 'session/prompt');
+        }
+      });
+      return run.requests[0]!.body.generationConfig;
+    };
+
+    expect(await sentGenerationConfig({})).toBeUndefined();
+    // 0 is a value the user chose, not "unset".
+    expect(await sentGenerationConfig({ GEMINI_TEMPERATURE: '0' })).toEqual({ temperature: 0 });
+  }, 20_000);
+
   it('redacts accidental API keys echoed inside startup config warnings on stderr', async () => {
     const run = await runSpawnedAdapter({
       env: {

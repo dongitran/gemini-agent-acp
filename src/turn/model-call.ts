@@ -30,7 +30,7 @@ export interface LoopConfig {
   apiKey: string | null;
   fallbackModel: string | null;
   thinking: { primary: GeminiThinkingConfig | null; fallback: GeminiThinkingConfig | null };
-  temperature: number;
+  temperature?: number;
   safetySettings?: SafetySetting[];
   store?: boolean;
   requestTimeoutMs: number;

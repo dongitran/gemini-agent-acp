@@ -9,7 +9,6 @@ import {
   DEFAULT_MODEL,
   DEFAULT_REPLY_NUDGES,
   DEFAULT_REQUEST_TIMEOUT_MS,
-  DEFAULT_TEMPERATURE,
   DEFAULT_TOOL_TIMEOUT_MS,
   DEFAULT_WRAPUP_ITERATIONS,
   MAX_TIMER_MS,
@@ -192,12 +191,15 @@ describe('thinking & model settings', () => {
   });
 
   it('defaults for temperature, safety, store, and lookup tools', () => {
-    expect(DEFAULT_TEMPERATURE).toBe(1.0);
-    expect(resolveTemperature({}).temperature).toBe(1.0);
-    for (const bad of ['1.0abc', 'Infinity', '-0.1', '2.1', '']) {
-      expect(resolveTemperature({ GEMINI_TEMPERATURE: bad }).temperature).toBe(1.0);
+    expect(resolveTemperature({})).toEqual({ warnings: [] });
+    expect(resolveTemperature({ GEMINI_TEMPERATURE: '' })).toEqual({ warnings: [] });
+    for (const bad of ['1.0abc', 'Infinity', '-0.1', '2.1']) {
+      const resolved = resolveTemperature({ GEMINI_TEMPERATURE: bad });
+      expect(resolved.temperature).toBeUndefined();
+      expect(resolved.warnings).toEqual([expect.stringMatching(/GEMINI_TEMPERATURE.*not sending temperature/)]);
     }
     expect(resolveTemperature({ GEMINI_TEMPERATURE: '0.25' })).toEqual({ temperature: 0.25, warnings: [] });
+    expect(resolveTemperature({ GEMINI_TEMPERATURE: '0' })).toEqual({ temperature: 0, warnings: [] });
     expect(resolveSafetySettings({ GEMINI_SAFETY_THRESHOLD: 'BLOCK_ONLY_HIGH' }).settings).toHaveLength(5);
     const badSafety = resolveSafetySettings({ GEMINI_SAFETY_THRESHOLD: 'INVALID' });
     expect(badSafety.settings).toBeUndefined();
