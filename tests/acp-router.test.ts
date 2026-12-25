@@ -8,6 +8,9 @@ import {
 import type { AcpDeps, AcpStopReason } from '../src/acp/router.js';
 import type { SessionState } from '../src/acp/session.js';
 import type { TurnUsage } from '../src/acp/usage.js';
+import type { McpTools } from '../src/mcp-client.js';
+import type { McpServersRequest } from '../src/mcp-servers.js';
+import { SessionMcp } from '../src/session-mcp.js';
 
 interface RpcFrame {
   jsonrpc: '2.0';
@@ -30,10 +33,18 @@ function createHarness(overrides: Partial<AcpDeps> = {}) {
     usage: { inputTokens: 10, outputTokens: 5, thoughtTokens: 1, cachedReadTokens: 2, totalTokens: 17 }
   }));
 
+  const sharedTools: McpTools = {
+    droppedCount: 0,
+    getDeclarations: () => Promise.resolve([]),
+    callTool: () => Promise.resolve({ text: '', isError: false })
+  };
+  const openMcp = vi.fn((request: McpServersRequest) => new SessionMcp([], sharedTools, request.invalid));
+
   const deps: AcpDeps = {
     send: (frame) => sent.push(frame as RpcFrame),
     runTurn: defaultRunTurn,
     readSystemPromptFile,
+    openMcp,
     availableModels: ['gemini-3.8-flash', 'gemini-4-hydrogen'],
     defaultModel: 'gemini-3.8-flash',
     defaultThinkingLevel: 'LOW',
@@ -43,7 +54,7 @@ function createHarness(overrides: Partial<AcpDeps> = {}) {
 
   const router = new AcpRouter(deps);
   const lastReply = () => sent.at(-1);
-  return { router, sent, lastReply, readSystemPromptFile, defaultRunTurn };
+  return { router, sent, lastReply, readSystemPromptFile, defaultRunTurn, openMcp };
 }
 
 describe('resolveSessionSystemPrompt & extractPromptText & buildConfigOptions', () => {
@@ -120,6 +131,7 @@ describe('AcpRouter', () => {
         agentInfo: { name: 'gemini-agent-acp', version: '0.1.0' },
         agentCapabilities: {
           loadSession: false,
+          mcpCapabilities: { http: true },
           sessionCapabilities: { close: {}, delete: {} }
         },
         _meta: { steering: { supported: true } }
@@ -132,13 +144,13 @@ describe('AcpRouter', () => {
     expect(sent[2]?.result?.protocolVersion).toBe(1);
   });
 
-  it('rejects non-empty mcpServers or invalid systemPrompt on session/new with -32602 and reads file lazily', async () => {
+  it('rejects a non-array mcpServers or invalid systemPrompt on session/new with -32602 and reads file lazily', async () => {
     const { router, sent, readSystemPromptFile } = createHarness();
     await router.handle({
       jsonrpc: '2.0',
       id: 1,
       method: 'session/new',
-      params: { sessionId: 'bad-mcp', mcpServers: [{ name: 'ext' }] }
+      params: { sessionId: 'bad-mcp', mcpServers: { name: 'ext' } }
     });
     expect(sent[0]?.error?.code).toBe(-32602);
 
@@ -174,6 +186,56 @@ describe('AcpRouter', () => {
     });
     expect(sent[4]?.result?.sessionId).toBe('s-file');
     expect(readSystemPromptFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens only the HTTP entries of mcpServers, logs the others by name, and closes them with the session', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const { router, sent, openMcp } = createHarness();
+      const stdioOnly = { name: 'buzz-dev-mcp', command: '/opt/mcp', args: [], env: [{ name: 'BUZZ_PRIVATE_KEY', value: 'nsec1-stdio-secret' }] };
+      await router.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/new',
+        params: { sessionId: 'stdio', mcpServers: [stdioOnly] }
+      });
+      expect(sent[0]?.result?.sessionId).toBe('stdio');
+      expect(openMcp).not.toHaveBeenCalled();
+      expect(router.sessions.get('stdio')?.mcp).toBeUndefined();
+
+      const http = { type: 'http', name: 'buzz', url: 'http://127.0.0.1:9/mcp', headers: [] };
+      await router.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/new',
+        params: { sessionId: 'http', mcpServers: [stdioOnly, http, { type: 'sse', name: 'legacy' }] }
+      });
+      expect(sent[1]?.result?.sessionId).toBe('http');
+      expect(openMcp).toHaveBeenCalledTimes(1);
+      const request = openMcp.mock.calls[0]![0];
+      expect(request.http.map((server) => server.name)).toEqual(['buzz']);
+      expect(request.skipped).toEqual(['buzz-dev-mcp', 'legacy']);
+
+      const logged = stderr.mock.calls.map((call) => String(call[0])).join('');
+      expect(logged).toContain('Skipping MCP server "buzz-dev-mcp"');
+      expect(logged).toContain('Skipping MCP server "legacy"');
+      expect(logged).not.toContain('nsec1-stdio-secret');
+
+      const close = vi.spyOn(router.sessions.get('http')!.mcp!, 'close');
+      await router.handle({ jsonrpc: '2.0', id: 3, method: 'session/new', params: { sessionId: 'http', mcpServers: [http] } });
+      expect(close).toHaveBeenCalledTimes(1);
+
+      const closeReplacement = vi.spyOn(router.sessions.get('http')!.mcp!, 'close');
+      await router.handle({ jsonrpc: '2.0', id: 4, method: 'session/delete', params: { sessionId: 'http' } });
+      expect(closeReplacement).toHaveBeenCalledTimes(1);
+
+      await router.handle({ jsonrpc: '2.0', id: 5, method: 'session/new', params: { sessionId: 'late', mcpServers: [http] } });
+      const closeAtShutdown = vi.spyOn(router.sessions.get('late')!.mcp!, 'close');
+      await router.closeSessions();
+      expect(closeAtShutdown).toHaveBeenCalledTimes(1);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('handles set_config_option, set_model, steering, cancel, close/delete, and runTurn errors', async () => {

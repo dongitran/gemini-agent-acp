@@ -4,7 +4,9 @@
  */
 
 import crypto from 'node:crypto';
+import { parseMcpServers, type McpServersRequest } from '../mcp-servers.js';
 import { parseNostrContext } from '../nostr.js';
+import type { SessionMcp } from '../session-mcp.js';
 import type { ThinkingLevel } from '../types.js';
 import { SessionState } from './session.js';
 import type { AcpUsageSummary } from './usage.js';
@@ -33,6 +35,8 @@ export interface AcpDeps {
     promptText: string
   ): Promise<{ stopReason: AcpStopReason; usage: AcpUsageSummary } | { error: string }>;
   readSystemPromptFile(): string | null;
+  /** Opens the HTTP MCP servers a session asked for, without waiting for them to connect. */
+  openMcp(request: McpServersRequest): SessionMcp;
   availableModels: string[];
   defaultModel: string;
   defaultThinkingLevel?: ThinkingLevel;
@@ -229,6 +233,9 @@ export class AcpRouter {
             },
             agentCapabilities: {
               loadSession: false,
+              mcpCapabilities: {
+                http: true
+              },
               sessionCapabilities: {
                 close: {},
                 delete: {}
@@ -311,12 +318,27 @@ export class AcpRouter {
     }
   }
 
+  /** Disconnects the HTTP MCP servers of every session. */
+  async closeSessions(): Promise<void> {
+    await Promise.allSettled([...this.sessions.values()].flatMap((session) => session.mcp?.close() ?? []));
+  }
+
+  private openSessionMcp(request: McpServersRequest): SessionMcp | undefined {
+    for (const name of request.skipped) {
+      process.stderr.write(
+        `[gemini-acp:WARN] Skipping MCP server "${name}": not an HTTP server (stdio tools come from ACP_MCP_COMMAND).\n`
+      );
+    }
+    for (const { name, reason } of request.invalid) {
+      process.stderr.write(`[gemini-acp:WARN] Cannot use MCP server "${name}": ${reason}.\n`);
+    }
+    return request.http.length > 0 || request.invalid.length > 0 ? this.deps.openMcp(request) : undefined;
+  }
+
   private handleSessionNew(id: string | number | undefined, params: Record<string, unknown>): void {
-    if (params.mcpServers !== undefined) {
-      if (!Array.isArray(params.mcpServers) || params.mcpServers.length > 0) {
-        this.sendError(id, -32602, 'tools come from ACP_MCP_COMMAND; mcpServers must be empty');
-        return;
-      }
+    if (params.mcpServers !== undefined && !Array.isArray(params.mcpServers)) {
+      this.sendError(id, -32602, 'mcpServers must be an array');
+      return;
     }
 
     const fileText = needsSystemPromptFile(params) ? this.deps.readSystemPromptFile() : null;
@@ -334,6 +356,8 @@ export class AcpRouter {
       thinkingLevel: this.deps.defaultThinkingLevel,
       systemInstruction: resolvedPrompt.text
     });
+    session.mcp = this.openSessionMcp(parseMcpServers(params.mcpServers ?? []));
+    void this.sessions.get(sessionId)?.mcp?.close();
     this.sessions.set(sessionId, session);
 
     this.sendResult(id, {
@@ -514,6 +538,7 @@ export class AcpRouter {
         session.abortController?.abort('closed');
       }
       this.sessions.delete(sessionId);
+      void session.mcp?.close();
     }
     this.sendResult(id, {});
   }

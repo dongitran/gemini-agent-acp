@@ -3,6 +3,7 @@
  * and pending steering queue.
  */
 
+import type { SessionMcp } from '../session-mcp.js';
 import type { GeminiContent, ThinkingLevel } from '../types.js';
 
 export interface SteerRecord {
@@ -25,6 +26,8 @@ export class SessionState {
   public thinkingLevel?: ThinkingLevel;
   public thinkingLevelOverridden = false;
   public systemInstruction: string | null;
+  /** Set when `session/new` asked for HTTP MCP servers; otherwise turns use the shared client. */
+  public mcp?: SessionMcp;
   public contents: GeminiContent[] = [];
   public currentPromptIndex = 0;
   public pendingSteers: string[] = [];

@@ -228,6 +228,16 @@ function endStoppedTurn(
   };
 }
 
+/** Tells the client which of the session's MCP servers this turn has to do without. */
+function reportUnavailableServers(ctx: TurnContext): void {
+  for (const { name, reason } of ctx.session.mcp?.unavailable ?? []) {
+    emitSessionUpdate(ctx, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `*(Notice: MCP server "${name}" is unavailable: ${reason}.)*\n\n` }
+    });
+  }
+}
+
 /** Runs one full ACP `session/prompt` turn on `session`. */
 export async function runTurn(
   session: SessionState,
@@ -252,6 +262,7 @@ export async function runTurn(
     turnSpan,
     usage,
     tools: [],
+    mcp: session.mcp ?? deps.mcp,
     deps
   };
 
@@ -266,11 +277,12 @@ export async function runTurn(
 
   try {
     throwIfCancelled(ctx);
-    ctx.tools = await deps.mcp.getDeclarations(signal);
-    if (deps.mcp.droppedCount > 0) {
-      turnSpan?.recordToolsDropped?.(deps.mcp.droppedCount);
+    ctx.tools = await ctx.mcp.getDeclarations(signal);
+    if (ctx.mcp.droppedCount > 0) {
+      turnSpan?.recordToolsDropped?.(ctx.mcp.droppedCount);
     }
     throwIfCancelled(ctx);
+    reportUnavailableServers(ctx);
 
     while (iteration < deps.config.maxIterations) {
       throwIfCancelled(ctx);

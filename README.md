@@ -1,6 +1,6 @@
 # gemini-agent-acp
 
-Native [Agent Client Protocol (ACP)](https://agentclientprotocol.org) adapter for the **Google Gemini Developer API (`v1beta`)** over line-delimited `stdio` JSON-RPC 2.0, with stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io) tool execution, cross-model signed thought-signature handoff, and fail-open OpenInference/OTLP telemetry.
+Native [Agent Client Protocol (ACP)](https://agentclientprotocol.org) adapter for the **Google Gemini Developer API (`v1beta`)** over line-delimited `stdio` JSON-RPC 2.0, with [Model Context Protocol (MCP)](https://modelcontextprotocol.io) tool execution over stdio and Streamable HTTP, cross-model signed thought-signature handoff, and fail-open OpenInference/OTLP telemetry.
 
 Designed for headless agent harnesses (such as Solace Buzz `buzz-acp`) running Gemini 3 / 3.5 / 3.8 / 4 models in long multi-turn tool sessions and real-time voice/meeting channels.
 
@@ -37,7 +37,7 @@ gemini-agent-acp --version
    - Dynamically memorizes unsupported `thinkingLevel` rejections per model and retries cleanly once without burning `GEMINI_MAX_RETRIES`.
    - Handles transient `429` / `503` / network stalls (`GEMINI_FIRST_EVENT_TIMEOUT_MS`), routes to `GEMINI_FALLBACK_MODEL` on cooldown, recovers cleanly from `MALFORMED_FUNCTION_CALL`, `PUP_LIMITED_DISABLED`, `MAX_TOKENS`, and blocked prompt/safety responses, and honors session steering (`_session/steering`) and cooperative cancellation (`session/cancel`) with atomic rollback.
 
-3. **MCP Tool Safety & Schema Bisection (`src/mcp-client.ts`)**:
+3. **MCP Tool Safety & Schema Bisection (`src/mcp-client.ts`, `src/session-mcp.ts`)**:
    - Normalizes Draft-04 boolean `exclusiveMinimum` / `exclusiveMaximum` and strips dangling `required` entries absent from `properties` into valid Gemini `functionDeclarations`.
    - Validates tool batches via free `:countTokens` at startup and isolates/drops any single broken declaration via binary bisection so one malformed schema cannot break all turns.
    - Orders `meeting_speak` calls before lookup tools (`ACP_LOOKUP_TOOLS`) in parallel tool batches so spoken replies fire cleanly alongside searches.
@@ -76,7 +76,7 @@ gemini-agent-acp --version
 |---|---|---|
 | `ACP_MCP_COMMAND` / `BUZZ_ACP_MCP_COMMAND` | `buzz-dev-mcp` | Stdio MCP server executable (`ACP_MCP_COMMAND` takes precedence). |
 | `ACP_MCP_ARGS` | `[]` | JSON string array or whitespace-separated arguments passed to the MCP server. |
-| `MCP_TOOL_TIMEOUT_MS` | `60000` | Per-tool execution timeout (`ms`); `0` / non-positive falls back with warning. |
+| `MCP_TOOL_TIMEOUT_MS` | `60000` | Per-tool execution timeout (`ms`); `0` / non-positive falls back with warning. Also bounds connecting to and listing an HTTP server from `session/new`, up to 30 s. |
 | `ACP_SYSTEM_PROMPT_FILE` / `BUZZ_ACP_SYSTEM_PROMPT_FILE` | `./system-prompt.md` | Fallback system prompt file loaded only when `session/new` omits `systemPrompt` or uses `{ mode: "append" }`. |
 | `ACP_MAX_ITERATIONS` / `BUZZ_MAX_ITERATIONS` | `15` (`25` for coder/builder) | Max model iterations per turn (`AGENT_ROLE=coder` or `builder`, or model id containing `coder`, defaults to `25`). |
 | `ACP_WRAPUP_ITERATIONS` | `2` | Bounded `0..5` wrap-up iterations when hitting iteration limit or circuit breaker (tools stay available except previously failed calls refused by the breaker). |
@@ -116,13 +116,21 @@ gemini-agent-acp --version
 
 Line-delimited JSON-RPC 2.0 over `stdin` / `stdout`:
 
-- **`initialize`**: Negotiates `protocolVersion` (`2` when client sends `protocolVersion: 2` with `clientInfo` object, otherwise `1`), advertises `agentCapabilities` (`loadSession: false`, `sessionCapabilities: { close: {}, delete: {} }`) and `_meta.steering.supported: true`.
-- **`session/new`**: Requires empty `mcpServers` (tools are loaded from `ACP_MCP_COMMAND`). Resolves `systemInstruction` from string or structured `{ mode: 'override' | 'append', content }` (or `_meta.systemPrompt: { append }`) without duplicating `./system-prompt.md` on `override` or plain string. Returns `sessionId`, `models`, and v2 `configOptions` (`model`, `thinking_level`).
+- **`initialize`**: Negotiates `protocolVersion` (`2` when client sends `protocolVersion: 2` with `clientInfo` object, otherwise `1`), advertises `agentCapabilities` (`loadSession: false`, `mcpCapabilities: { http: true }`, `sessionCapabilities: { close: {}, delete: {} }`) and `_meta.steering.supported: true`.
+- **`session/new`**: Accepts `mcpServers` (see [below](#mcp-servers-from-sessionnew)). Resolves `systemInstruction` from string or structured `{ mode: 'override' | 'append', content }` (or `_meta.systemPrompt: { append }`) without duplicating `./system-prompt.md` on `override` or plain string. Returns `sessionId`, `models`, and v2 `configOptions` (`model`, `thinking_level`).
 - **`session/set_model`** / **`session/set_config_option`**: Switches active `model` or `thinking_level` (`MINIMAL`..`XHIGH`, or `default`) between turns (rejected with `-32000` while a turn is active).
 - **`session/prompt`**: Runs the turn loop, streaming `session/update` notifications (`agent_thought_chunk`, `agent_message_chunk`, `tool_call`, `tool_call_update`, `usage_update`) and returning `{ stopReason, sessionId, usage }`.
 - **`session/cancel`**: Aborts the active request/tool execution and restores transactional conversation history.
 - **`_session/steering`**: Queues mid-turn operator guidance into the running turn (`{ outcome: 'injected' }` or `{ outcome: 'promptRequired', reason }`).
-- **`session/close`** / **`session/delete`**: Cancels any in-flight prompt and deletes session state cleanly.
+- **`session/close`** / **`session/delete`**: Cancels any in-flight prompt, disconnects the session's HTTP MCP servers and deletes session state cleanly.
+
+### MCP servers from `session/new`
+
+- `http` entries (`{ "type": "http", "name", "url", "headers": [{ "name", "value" }] }`) are connected over Streamable HTTP for that session. Their tools are offered to the model together with those of `ACP_MCP_COMMAND`. Buzz 1.x hands its tools to agents this way.
+- Other entries (stdio, SSE) are not connected; only their names are logged. Stdio tools come from `ACP_MCP_COMMAND` (under `buzz-acp`, `BUZZ_ACP_MCP_COMMAND`).
+- A tool name that two HTTP servers share is offered as `<server>__<tool>`. An HTTP server's tool hides an `ACP_MCP_COMMAND` tool of the same name.
+- `session/new` does not wait for the servers. A server that cannot be used does not fail the session: each turn tries it again and, while it fails, reports `MCP server "<name>" is unavailable` with a reason (HTTP status, connection error or timeout).
+- URLs, header values and tokens are not written to logs or traces. An error carries only an HTTP status, a system error code, a timeout or the server's JSON-RPC message. A URL, header value or credential query value (8 characters or more) that a server echoes back is replaced with `[REDACTED]`.
 
 ## License
 

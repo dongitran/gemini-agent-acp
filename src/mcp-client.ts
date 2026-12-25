@@ -1,10 +1,11 @@
 /**
- * mcp-client.ts — Stdio MCP client with secret stripping, Gemini schema normalization,
+ * mcp-client.ts — MCP client (stdio by default) with secret stripping, Gemini schema normalization,
  * batched+bisected countTokens declaration validation, and bounded timeouts/cancellation.
  */
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { resolveToolTimeoutMs } from './config.js';
 import { PACKAGE_VERSION } from './package-info.js';
@@ -27,6 +28,14 @@ export interface ValidateDeclarationsResult {
   dropped: Array<{ name: string; message: string }>;
   authError?: string;
   transientError?: string;
+}
+
+/** The tools one turn can use: what the turn loop needs from MCP. */
+export interface McpTools {
+  /** Number of tool declarations dropped by schema validation on the current tools/list snapshot. */
+  readonly droppedCount: number;
+  getDeclarations(signal?: AbortSignal): Promise<GeminiFunctionDeclaration[]>;
+  callTool(name: string, args?: Record<string, unknown>, signal?: AbortSignal): Promise<McpToolResult>;
 }
 
 export type CheckDeclarationsFn = (batch: readonly GeminiFunctionDeclaration[]) => Promise<CountTokensResult>;
@@ -371,15 +380,20 @@ interface RawMcpCallResponse {
   structuredContent?: unknown;
 }
 
-/** Stdio MCP client managing child lifecycle, timeouts, abort propagation, and declaration caching. */
-export class McpClient {
+/**
+ * One MCP server connection: timeouts, abort propagation, and declaration caching. It runs a stdio
+ * child process; a subclass overrides the protected methods to connect another way.
+ */
+export class McpClient implements McpTools {
   public readonly mcpCommand: string;
   public readonly args: string[];
   public readonly toolTimeoutMs: number;
   public client: Client | null = null;
-  public transport: StdioClientTransport | null = null;
+  public transport: Transport | null = null;
   public cachedTools: GeminiFunctionDeclaration[] = [];
   public isConnected = false;
+  /** Why the latest connection or tools/list failed; null once one succeeds. */
+  public lastError: string | null = null;
 
   private readonly checkDeclarations?: CheckDeclarationsFn;
   private readonly onDropped?: (name: string, message: string) => void;
@@ -405,7 +419,43 @@ export class McpClient {
     this.onDropped = opts.onDropped;
   }
 
-  /** Connects the stdio MCP child process once; concurrent callers await the same handshake. */
+  /** How log lines name this server. */
+  protected get label(): string {
+    return this.mcpCommand;
+  }
+
+  /** Builds the transport of one new connection. */
+  protected createTransport(): Transport {
+    const transport = new StdioClientTransport({
+      command: this.mcpCommand,
+      args: this.args,
+      env: sanitizeSubprocessEnv(process.env),
+      stderr: 'pipe'
+    });
+    transport.stderr?.on('data', (chunk: Buffer | string) => {
+      process.stderr.write(chunk);
+    });
+    return transport;
+  }
+
+  protected async connectClient(client: Client, transport: Transport): Promise<void> {
+    await client.connect(transport);
+  }
+
+  protected async listTools(client: Client, signal: AbortSignal): Promise<McpToolInput[]> {
+    const response = await client.listTools(undefined, { signal });
+    return response.tools ?? [];
+  }
+
+  /** A failure as it may appear in a log line or an answer to the model. */
+  protected describeError(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  /** Lets a subclass react to a failed request on a connected client. */
+  protected onRequestError(_err: unknown): void {}
+
+  /** Connects the MCP server once; concurrent callers await the same handshake. */
   async init(): Promise<void> {
     if (this.isConnected && this.client) {
       return;
@@ -415,12 +465,7 @@ export class McpClient {
     }
 
     this.initPromise = (async () => {
-      const transport = new StdioClientTransport({
-        command: this.mcpCommand,
-        args: this.args,
-        env: sanitizeSubprocessEnv(process.env),
-        stderr: 'pipe'
-      });
+      const transport = this.createTransport();
       const client = new Client(
         {
           name: 'gemini-agent-acp-mcp',
@@ -444,20 +489,16 @@ export class McpClient {
       this.client = client;
 
       try {
-        if (transport.stderr) {
-          transport.stderr.on('data', (chunk: Buffer | string) => {
-            process.stderr.write(chunk);
-          });
-        }
-
-        await client.connect(transport);
+        await this.connectClient(client, transport);
         if (this.transport === transport) {
           this.isConnected = true;
-          process.stderr.write(`[gemini-acp:INFO] MCP client connected to ${this.mcpCommand}\n`);
+          this.lastError = null;
+          process.stderr.write(`[gemini-acp:INFO] MCP client connected to ${this.label}\n`);
         }
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        process.stderr.write(`[gemini-acp:WARN] MCP client connection to ${this.mcpCommand} failed: ${msg}\n`);
+        const msg = this.describeError(err);
+        this.lastError = msg;
+        process.stderr.write(`[gemini-acp:WARN] MCP client connection to ${this.label} failed: ${msg}\n`);
         if (this.transport === transport) {
           this.isConnected = false;
           this.client = null;
@@ -490,8 +531,9 @@ export class McpClient {
 
     const request = requestController(signal);
     try {
-      const response = await this.client.listTools(undefined, { signal: request.signal });
-      const normalized = (response.tools ?? []).map((t) => mcpToolToGeminiDeclaration(t));
+      const tools = await this.listTools(this.client, request.signal);
+      this.lastError = null;
+      const normalized = tools.map((t) => mcpToolToGeminiDeclaration(t));
       const toolsKey = JSON.stringify(normalized);
 
       if (toolsKey === this.lastValidatedKey && this.validatedDeclarations !== null) {
@@ -533,15 +575,17 @@ export class McpClient {
       if (request.signal.aborted) {
         return this.cachedTools;
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`[gemini-acp:ERROR] Failed to list MCP tools: ${msg}\n`);
+      const msg = this.describeError(err);
+      this.lastError = msg;
+      this.onRequestError(err);
+      process.stderr.write(`[gemini-acp:ERROR] Failed to list MCP tools from ${this.label}: ${msg}\n`);
       return this.cachedTools;
     } finally {
       request.release();
     }
   }
 
-  /** Executes a tool over stdio MCP, returning `{ text, isError, json? }` without throwing. */
+  /** Executes a tool, returning `{ text, isError, json? }` without throwing. */
   async callTool(name: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<McpToolResult> {
     if (signal?.aborted) {
       return { text: `Tool execution cancelled: ${name} was not run.`, isError: true };
@@ -601,7 +645,8 @@ export class McpClient {
         );
         return { text: `Tool execution timed out after ${timeout}ms`, isError: true };
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = this.describeError(err);
+      this.onRequestError(err);
       process.stderr.write(`[gemini-acp:ERROR] MCP tool ${name} call failed: ${msg}\n`);
       return { text: `Tool execution error: ${msg}`, isError: true };
     } finally {
@@ -609,7 +654,7 @@ export class McpClient {
     }
   }
 
-  /** Disconnects the current stdio transport if one is active. */
+  /** Disconnects the current transport if one is active. */
   async close(): Promise<void> {
     const transport = this.transport;
     this.isConnected = false;
