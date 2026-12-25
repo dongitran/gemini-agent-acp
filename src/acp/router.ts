@@ -7,11 +7,21 @@ import crypto from 'node:crypto';
 import { parseMcpServers, type McpServersRequest } from '../mcp-servers.js';
 import { parseNostrContext } from '../nostr.js';
 import type { SessionMcp } from '../session-mcp.js';
-import type { ThinkingLevel } from '../types.js';
+import type { ErrorClass, ThinkingLevel } from '../types.js';
 import { SessionState } from './session.js';
 import type { AcpUsageSummary } from './usage.js';
 
 export type AcpStopReason = 'end_turn' | 'max_turn_requests' | 'max_tokens' | 'refusal' | 'cancelled';
+
+/** How a turn ends: with a stop reason, or failed with the class of its error. */
+export type TurnResult =
+  | { stopReason: AcpStopReason; usage: AcpUsageSummary }
+  | { error: string; errorClass: ErrorClass };
+
+/** ACP reads -32000 as "sign in first": Buzz 1.x tells its owner to and restarts the adapter. Only for the API key. */
+const AUTH_REQUIRED = -32000;
+const INVALID_REQUEST = -32600;
+const INTERNAL_ERROR = -32603;
 
 export interface SessionConfigOptionChoice {
   value: string;
@@ -29,11 +39,7 @@ export interface SessionConfigOption {
 
 export interface AcpDeps {
   send(frame: object): void;
-  runTurn(
-    session: SessionState,
-    id: string | number,
-    promptText: string
-  ): Promise<{ stopReason: AcpStopReason; usage: AcpUsageSummary } | { error: string }>;
+  runTurn(session: SessionState, id: string | number, promptText: string): Promise<TurnResult>;
   readSystemPromptFile(): string | null;
   /** Opens the HTTP MCP servers a session asked for, without waiting for them to connect. */
   openMcp(request: McpServersRequest): SessionMcp;
@@ -296,7 +302,7 @@ export class AcpRouter {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       if (id !== undefined) {
-        this.sendError(id, -32000, message);
+        this.sendError(id, INTERNAL_ERROR, message);
       }
     }
   }
@@ -378,7 +384,7 @@ export class AcpRouter {
       return;
     }
     if (session.activePromptId !== null) {
-      this.sendError(id, -32000, 'Cannot change session config while a prompt is active');
+      this.sendError(id, INVALID_REQUEST, 'Cannot change session config while a prompt is active');
       return;
     }
 
@@ -425,7 +431,7 @@ export class AcpRouter {
       return;
     }
     if (session.activePromptId !== null) {
-      this.sendError(id, -32000, 'Cannot change model while a prompt is active');
+      this.sendError(id, INVALID_REQUEST, 'Cannot change model while a prompt is active');
       return;
     }
 
@@ -446,7 +452,7 @@ export class AcpRouter {
       return;
     }
     if (session.activePromptId !== null) {
-      this.sendError(id, -32000, `Session ${sessionId} already has an active prompt`);
+      this.sendError(id, INVALID_REQUEST, `Session ${sessionId} already has an active prompt`);
       return;
     }
 
@@ -462,7 +468,7 @@ export class AcpRouter {
         const result = await this.deps.runTurn(session, promptId, promptText);
         if ('error' in result) {
           const msg = result.error.startsWith('gemini:') ? result.error : `gemini: ${result.error}`;
-          this.sendError(id, -32000, msg);
+          this.sendError(id, result.errorClass === 'auth' ? AUTH_REQUIRED : INTERNAL_ERROR, msg);
           return;
         }
         this.sendResult(id, {
@@ -473,7 +479,7 @@ export class AcpRouter {
       } catch (err: unknown) {
         const reason = err instanceof Error ? err.message : String(err);
         const msg = reason.startsWith('gemini:') ? reason : `gemini: ${reason}`;
-        this.sendError(id, -32000, msg);
+        this.sendError(id, INTERNAL_ERROR, msg);
       } finally {
         session.activePromptId = null;
         session.cancelRequested = false;

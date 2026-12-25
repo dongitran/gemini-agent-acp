@@ -7,7 +7,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { SessionState } from '../acp/session.js';
 import type { TurnUsage } from '../acp/usage.js';
 import { buildRequest, streamGenerateContent } from '../gemini/client.js';
-import { classifyGeminiError, ModelHttpError, retryDelayMs, unsupportedThinkingLevel } from '../gemini/errors.js';
+import {
+  classifyGeminiError,
+  MissingApiKeyError,
+  ModelHttpError,
+  retryDelayMs,
+  unsupportedThinkingLevel
+} from '../gemini/errors.js';
 import { requestShape, validateContents } from '../gemini/history.js';
 import type { FailoverReason, ModelRouterRegistry, ThinkingMemory } from '../gemini/route.js';
 import { finishActionOf, type FinishAction, type GeminiStreamAccumulator } from '../gemini/sse.js';
@@ -164,7 +170,7 @@ export async function callModel(
   const { config } = deps;
 
   if (!config.apiKey) {
-    throw new Error('GEMINI_API_KEY is not set');
+    throw new MissingApiKeyError();
   }
   if (config.baseUrl === null) {
     throw new Error(config.baseUrlError ?? 'GEMINI_BASE_URL is invalid');

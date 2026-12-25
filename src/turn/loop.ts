@@ -3,7 +3,7 @@
  * finishReason & blockReason recovery, wrap-up calls, reply nudging, and history compaction.
  */
 
-import type { AcpStopReason } from '../acp/router.js';
+import type { AcpStopReason, TurnResult } from '../acp/router.js';
 import type { SessionState } from '../acp/session.js';
 import { TurnUsage, type AcpUsageSummary } from '../acp/usage.js';
 import { awaitsBuzzReply, postsBuzzMessage } from '../buzz-app.js';
@@ -262,7 +262,7 @@ export async function runTurn(
   id: string | number,
   promptText: string,
   deps: TurnDeps
-): Promise<{ stopReason: AcpStopReason; usage: AcpUsageSummary } | { error: string }> {
+): Promise<TurnResult> {
   const signal = session.abortController?.signal ?? new AbortController().signal;
   session.takeSnapshot();
   session.currentPromptIndex = session.contents.length;
@@ -343,7 +343,7 @@ export async function runTurn(
         }
         turnSpan?.end('ERROR', undefined, cls.errorClass, msg);
         void deps.telemetry?.backgroundFlush();
-        return { error: msg };
+        return { error: msg, errorClass: cls.errorClass };
       }
 
       if (answer.accumulator.streamedVisible()) {
@@ -373,7 +373,7 @@ export async function runTurn(
         }
         turnSpan?.end('ERROR', undefined, 'account', msg);
         void deps.telemetry?.backgroundFlush();
-        return { error: msg };
+        return { error: msg, errorClass: 'account' };
       }
 
       if (blockReason !== null || answer.action === 'blocked' || answer.action === 'malformed') {
@@ -540,6 +540,6 @@ export async function runTurn(
     const errCls = err instanceof HistoryInvalidError ? 'history_invalid' : classifyGeminiError(err).errorClass;
     turnSpan?.end('ERROR', undefined, errCls, msg);
     void deps.telemetry?.backgroundFlush();
-    return { error: msg };
+    return { error: msg, errorClass: errCls };
   }
 }
