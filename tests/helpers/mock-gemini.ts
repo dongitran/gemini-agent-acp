@@ -6,6 +6,7 @@ import type { SessionState } from '../../src/acp/session.js';
 import { ThinkingMemory, ModelRouterRegistry } from '../../src/gemini/route.js';
 import { validateContents } from '../../src/gemini/history.js';
 import { McpClient } from '../../src/mcp-client.js';
+import { openSessionMcp } from '../../src/session-mcp.js';
 import type { MetricsPort, TelemetryPort } from '../../src/ports.js';
 import type { LoopConfig, TurnDeps } from '../../src/turn/model-call.js';
 import { runTurn } from '../../src/turn/loop.js';
@@ -221,6 +222,7 @@ export async function createTurnHarness(opts: HarnessOptions) {
     runTurn: (session: SessionState, id: string | number, promptText: string) =>
       runTurn(session, id, promptText, deps),
     readSystemPromptFile: () => 'Test persona',
+    openMcp: (request) => openSessionMcp(request, mcp, { toolTimeoutMs: 5000 }),
     availableModels: opts.availableModels ?? [
       defaultModel,
       ...(config.fallbackModel ? [config.fallbackModel] : [])

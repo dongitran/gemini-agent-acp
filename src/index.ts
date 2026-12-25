@@ -6,7 +6,7 @@
  *   2. Stdio hygiene (redirect console.* to stderr so stdout is pure NDJSON)
  *   3. resolveApiKey + registerSecret + purgeGeminiSecrets
  *   4. Resolve config & emit single non-secret [config] line
- *   5. Initialize telemetry, metrics, McpClient (with batched countTokens check), AcpRouter
+ *   5. Initialize telemetry, metrics, the shared McpClient (with batched countTokens check), AcpRouter
  *   6. Process stdin NDJSON; wait for running prompts on EOF; bounded cancel+exit on SIGTERM/SIGINT
  */
 
@@ -40,9 +40,10 @@ import {
 } from './config.js';
 import { countTokens } from './gemini/client.js';
 import { ModelRouterRegistry, ThinkingMemory } from './gemini/route.js';
-import { McpClient } from './mcp-client.js';
+import { McpClient, type McpClientOptions } from './mcp-client.js';
 import { initMetrics } from './metrics.js';
 import { PACKAGE_VERSION } from './package-info.js';
+import { openSessionMcp } from './session-mcp.js';
 import { initTelemetry, redactSecrets, registerSecret } from './telemetry.js';
 import { describeTraceSettings, resolveTraceSettings } from './trace-config.js';
 import { runTurn } from './turn/loop.js';
@@ -166,7 +167,8 @@ const sendFrame = (frame: object): void => {
   originalStdoutWrite(`${JSON.stringify(frame)}\n`);
 };
 
-const mcp = new McpClient(mcpConfigRes.command, mcpConfigRes.args, {
+// Shared by the ACP_MCP_COMMAND client and the HTTP servers a session asks for.
+const mcpOptions: McpClientOptions = {
   toolTimeoutMs: toolTimeoutRes.timeoutMs,
   checkDeclarations: async (batch) => {
     if (baseUrlRes.baseUrl === null || !geminiApiKey) {
@@ -184,7 +186,8 @@ const mcp = new McpClient(mcpConfigRes.command, mcpConfigRes.args, {
   onDropped: (name) => {
     metrics?.recordToolDropped(name);
   }
-});
+};
+const mcp = new McpClient(mcpConfigRes.command, mcpConfigRes.args, mcpOptions);
 
 mcp.init().catch((err: unknown) => {
   const msg = err instanceof Error ? err.message : String(err);
@@ -247,6 +250,7 @@ const router = new AcpRouter({
   send: sendFrame,
   runTurn: (session, id, promptText) => runTurn(session, id, promptText, turnDeps),
   readSystemPromptFile,
+  openMcp: (request) => openSessionMcp(request, mcp, mcpOptions),
   availableModels,
   defaultModel: modelRes.model,
   defaultThinkingLevel: thinkingRes.primary?.thinkingLevel,
@@ -300,7 +304,7 @@ async function shutdownBySignal(signal: string): Promise<void> {
     sleep(3000)
   ]);
   await Promise.race([
-    Promise.allSettled([mcp.close(), telemetry?.shutdown(), metrics?.shutdown()]),
+    Promise.allSettled([router.closeSessions(), mcp.close(), telemetry?.shutdown(), metrics?.shutdown()]),
     sleep(1200)
   ]);
   clearTimeout(forceTimer);
@@ -325,7 +329,7 @@ async function drainOnEof(): Promise<void> {
     return;
   }
   await Promise.race([
-    Promise.allSettled([mcp.close(), telemetry?.shutdown(), metrics?.shutdown()]),
+    Promise.allSettled([router.closeSessions(), mcp.close(), telemetry?.shutdown(), metrics?.shutdown()]),
     sleep(2000)
   ]);
   if (!signalShuttingDown) {

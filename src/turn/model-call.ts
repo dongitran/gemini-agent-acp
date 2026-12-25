@@ -11,7 +11,7 @@ import { classifyGeminiError, ModelHttpError, retryDelayMs, unsupportedThinkingL
 import { requestShape, validateContents } from '../gemini/history.js';
 import type { FailoverReason, ModelRouterRegistry, ThinkingMemory } from '../gemini/route.js';
 import { finishActionOf, type FinishAction, type GeminiStreamAccumulator } from '../gemini/sse.js';
-import type { McpClient } from '../mcp-client.js';
+import type { McpClient, McpTools } from '../mcp-client.js';
 import type { LlmSpanPort, MetricsPort, TelemetryPort, TurnSpanPort } from '../ports.js';
 import type {
   ErrorClass,
@@ -62,6 +62,8 @@ export interface TurnContext {
   turnSpan?: TurnSpanPort;
   usage: TurnUsage;
   tools: GeminiFunctionDeclaration[];
+  /** The session's tools: its own MCP servers if it has any, else the shared client. */
+  mcp: McpTools;
   deps: TurnDeps;
 }
 

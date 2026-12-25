@@ -124,7 +124,7 @@ export async function executeToolCalls(
 
     sendToolCallStarted(ctx, toolCallId, call.name);
     ctx.turnSpan?.startToolSpan(toolCallId, call.name, args);
-    const result = await ctx.deps.mcp.callTool(call.name, args, ctx.signal);
+    const result = await ctx.mcp.callTool(call.name, args, ctx.signal);
     executed += 1;
 
     if (ctx.session.cancelRequested || ctx.signal.aborted) {
