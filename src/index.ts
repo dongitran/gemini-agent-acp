@@ -16,6 +16,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { format } from 'node:util';
 import { AcpRouter } from './acp/router.js';
 import {
+  isWellFormedApiKey,
   purgeGeminiSecrets,
   resolveApiKey,
   resolveApiVersion,
@@ -39,6 +40,7 @@ import {
   resolveWrapupIterations
 } from './config.js';
 import { countTokens } from './gemini/client.js';
+import { MalformedApiKeyError } from './gemini/errors.js';
 import { ModelRouterRegistry, ThinkingMemory } from './gemini/route.js';
 import { McpClient, type McpClientOptions } from './mcp-client.js';
 import { initMetrics } from './metrics.js';
@@ -130,6 +132,8 @@ for (const warning of [
 
 if (!geminiApiKey) {
   console.warn('GEMINI_API_KEY is not set. Model calls will refuse until GEMINI_API_KEY or GOOGLE_API_KEY is provided.');
+} else if (!isWellFormedApiKey(geminiApiKey)) {
+  console.warn(new MalformedApiKeyError().message);
 }
 if (baseUrlRes.baseUrl === null) {
   console.error(`${redactSecrets(baseUrlRes.error)} Model calls will refuse until GEMINI_BASE_URL is valid.`);
@@ -171,7 +175,7 @@ const sendFrame = (frame: object): void => {
 const mcpOptions: McpClientOptions = {
   toolTimeoutMs: toolTimeoutRes.timeoutMs,
   checkDeclarations: async (batch) => {
-    if (baseUrlRes.baseUrl === null || !geminiApiKey) {
+    if (baseUrlRes.baseUrl === null || !geminiApiKey || !isWellFormedApiKey(geminiApiKey)) {
       return { ok: true };
     }
     return countTokens({

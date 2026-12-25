@@ -15,6 +15,7 @@ import {
   ModelTimeoutError,
   parseRetryDelayMs,
   classifyGeminiError,
+  describeKeyRejection,
 } from './errors.js';
 import {
   FirstEventTimeoutError,
@@ -197,7 +198,7 @@ export async function streamGenerateContent(
         const msg = readErr instanceof Error ? readErr.message : String(readErr);
         bodyText = `(HTTP ${response.status.toString()} error body read failed: ${msg})`;
       }
-      throw parseGeminiHttpError(response.status, bodyText, redact);
+      throw describeKeyRejection(parseGeminiHttpError(response.status, bodyText, redact), p.apiKey);
     }
 
     clearTimeout(responseTimer);
@@ -287,7 +288,7 @@ export async function countTokens(p: {
       return { ok: true };
     }
     const text = await response.text().catch(() => '');
-    const httpErr = parseGeminiHttpError(response.status, text, redact);
+    const httpErr = describeKeyRejection(parseGeminiHttpError(response.status, text, redact), p.apiKey);
     const cls = classifyGeminiError(httpErr);
     if (cls.errorClass === 'auth') {
       return { ok: false, kind: 'auth', status: response.status, message: httpErr.message };
