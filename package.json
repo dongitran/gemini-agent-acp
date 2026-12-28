@@ -59,7 +59,7 @@
   },
   "homepage": "https://github.com/dongitran/gemini-agent-acp#readme",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@opentelemetry/api": "1.9.1",
     "@opentelemetry/exporter-metrics-otlp-proto": "0.223.2",
     "@opentelemetry/exporter-trace-otlp-proto": "0.223.2",
